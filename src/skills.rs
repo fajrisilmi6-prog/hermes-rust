@@ -156,8 +156,8 @@ fn find_skill_path_at(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
 pub fn load_skill_body(root: &Path, name: &str) -> Result<String, String> {
     match find_skill_path(root, name) {
         Some(path) => {
-            let text =
-                std::fs::read_to_string(&path).map_err(|e| format!("read {}: {}", path.display(), e))?;
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("read {}: {}", path.display(), e))?;
             Ok(skill_body(&text))
         }
         None => Err(format!("unknown skill: {}", name)),

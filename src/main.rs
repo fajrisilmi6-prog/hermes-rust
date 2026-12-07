@@ -73,11 +73,7 @@ fn skills_root() -> PathBuf {
 /// Agent with the skills index loaded from `~/.hermes/skills`.
 fn agent_with_skills(cfg: AgentConfig, store: Store) -> Agent {
     let root = skills_root();
-    Agent::with_skills_root(
-        cfg,
-        store,
-        root.to_string_lossy().into_owned(),
-    )
+    Agent::with_skills_root(cfg, store, root.to_string_lossy().into_owned())
 }
 
 fn cmd_skills(args: &[String]) -> ExitCode {

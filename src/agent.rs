@@ -384,7 +384,7 @@ pub fn dispatch_tool(call: &ToolCall) -> String {
                 }
                 body
             }
-            Err(e) => format!("error: {}", e),
+                Err(e) => format!("error: {}", e),
         },
         other => format!("unknown tool: {}", other),
     }

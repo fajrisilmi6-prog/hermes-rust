@@ -611,10 +611,8 @@ fn skills_scan_parse_and_load() {
     assert_eq!(d2, "");
 
     // Scan a temp tree: flat + one nested category level.
-    let base = std::path::PathBuf::from(format!(
-        "/tmp/hr-skills-test-{}",
-        std::process::id()
-    ));
+    let base =
+        std::path::PathBuf::from(format!("/tmp/hr-skills-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(base.join("demo-skill")).unwrap();
     std::fs::create_dir_all(base.join("cat").join("nested-skill")).unwrap();
@@ -628,7 +626,10 @@ fn skills_scan_parse_and_load() {
     assert_eq!(idx.len(), 2);
     assert_eq!(idx[0].name, "demo-skill");
     assert_eq!(idx[1].name, "nested-skill");
-    assert_eq!(load_skill_body(&base, "nested-skill").unwrap(), "Nested body.");
+    assert_eq!(
+        load_skill_body(&base, "nested-skill").unwrap(),
+        "Nested body."
+    );
     assert!(load_skill_body(&base, "nope").is_err());
     let _ = std::fs::remove_dir_all(&base);
 }
