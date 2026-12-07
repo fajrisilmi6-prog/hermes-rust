@@ -555,10 +555,10 @@ fn host_of(url: &str) -> &str {
         .strip_prefix("wss://")
         .or_else(|| url.strip_prefix("ws://"))
         .unwrap_or(url);
-    match rest.find('/') {
-        Some(i) => &rest[..i],
-        None => rest,
-    }
+    let end = rest
+        .find(|c| c == '/' || c == '?')
+        .unwrap_or(rest.len());
+    &rest[..end]
 }
 
 /// Extract path+query from a ws(s) URL for debug printing ("/" if none).
@@ -569,7 +569,10 @@ fn path_of(url: &str) -> &str {
         .unwrap_or(url);
     match rest.find('/') {
         Some(i) => &rest[i..],
-        None => "/",
+        None => match rest.find('?') {
+            Some(i) => &rest[i..],
+            None => "/",
+        },
     }
 }
 
@@ -593,9 +596,15 @@ async fn discord_session(
     let gw: Value = serde_json::from_str(&text).map_err(|e| format!("gateway/bot json: {}", e))?;
     let ws_url = discord_ws_url_from(&gw)
         .ok_or_else(|| "gateway/bot response missing wss url".to_string())?;
-    let base = ws_url.trim_end_matches('/');
-    let q = if base.contains('?') { '&' } else { '?' };
-    let url = format!("{}{}v=10&encoding=json", base, q);
+    let mut url = ws_url.trim_end_matches('/').to_string();
+    if !url.ends_with('/') {
+        url.push('/');
+    }
+    if url.contains('?') {
+        url.push_str("&v=10&encoding=json");
+    } else {
+        url.push_str("?v=10&encoding=json");
+    }
 
     // 2. Connect (wss via rustls; chatty error strings sans token).
     // A browser-like User-Agent is sent (harmless; the real fix for
