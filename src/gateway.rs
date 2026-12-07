@@ -1303,7 +1303,7 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = (y - era * 400) as i64;
     let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doy = (153 * mp as i64 + 2) / 5 + day as i64 - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
     Some(days * 86400 + hour * 3600 + minute * 60 + second - offset_secs)
