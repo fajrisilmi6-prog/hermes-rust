@@ -713,12 +713,8 @@ pub fn dispatch_tool(call: &ToolCall) -> String {
                 Err(e) => format!("error delegating: {}", e),
             }
         }
-        "todo_list" => {
-            crate::todo::dispatch_todo(&call.function.arguments)
-        }
-        "clarify" => {
-            crate::agent::clarify_dispatch(&call.function.arguments)
-        }
+        "todo_list" => crate::todo::dispatch_todo(&call.function.arguments),
+        "clarify" => crate::agent::clarify_dispatch(&call.function.arguments),
         other => format!("unknown tool: {}", other),
     }
 }

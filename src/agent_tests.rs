@@ -804,7 +804,11 @@ fn todo_list_ops_and_clarify_render() {
     let add = crate::todo::dispatch_todo(
         "{\"operations\":[{\"action\":\"add\",\"content\":\"step one\"},{\"action\":\"add\",\"content\":\"step two\"}]}",
     );
-    assert!(add.contains("step one") && add.contains("step two"), "{}", add);
+    assert!(
+        add.contains("step one") && add.contains("step two"),
+        "{}",
+        add
+    );
     let complete = crate::todo::dispatch_todo(
         "{\"operations\":[{\"action\":\"complete\",\"old_text\":\"step one\"}]}",
     );

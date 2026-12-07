@@ -94,9 +94,7 @@ pub fn dispatch_todo(arguments: &str) -> String {
                 } else {
                     old_text.trim()
                 };
-                todos.retain(|t| {
-                    t.get("content").and_then(|v| v.as_str()).unwrap_or("") != needle
-                });
+                todos.retain(|t| t.get("content").and_then(|v| v.as_str()).unwrap_or("") != needle);
             }
             "patch" => {
                 if let Some(t) = todos.iter_mut().find(|t| {
