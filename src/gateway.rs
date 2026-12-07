@@ -600,9 +600,8 @@ async fn discord_session(
         .await
         .map_err(|e| format!("discord ws connect failed: {}", e))?;
     eprintln!(
-        "discord ws connected ({}): {}",
-        ws_req_url.split('?').next().unwrap_or(""),
-        "handshake ok"
+        "discord ws connected ({}): handshake ok",
+        ws_req_url.split('?').next().unwrap_or("")
     );
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Message>(32);
