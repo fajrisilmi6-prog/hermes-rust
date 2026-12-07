@@ -378,7 +378,17 @@ fn tool_schemas() -> Value {
             "parameters": {"type": "object", "properties": {
                 "name": {"type": "string", "description": "Skill name from the index"}
             }, "required": ["name"]}
-        }}
+        }},
+        {"type": "function", "function": {
+            "name": "memory",
+            "description": "Read or update persistent memory files (memories/MEMORY.md or USER.md). action: add | replace | read.",
+            "parameters": {"type": "object", "properties": {
+                "action": {"type": "string", "description": "add, replace, or read"},
+                "target": {"type": "string", "description": "memory (default) or user"},
+                "content": {"type": "string", "description": "New entry text (add/replace)"},
+                "old_text": {"type": "string", "description": "Text to replace (replace)"}
+            }, "required": ["action"]}
+        }},
     ])
 }
 
@@ -481,6 +491,63 @@ pub fn dispatch_tool(call: &ToolCall) -> String {
                     body
                 }
                 Err(e) => format!("error: {}", e),
+            }
+        }
+        "memory" => {
+            let target = get("target");
+            let action = get("action");
+            let content = get("content");
+            let home = crate::agent::home_dir();
+            let path = match target {
+                "user" => home.join("memories").join("USER.md"),
+                _ => home.join("memories").join("MEMORY.md"),
+            };
+            match action {
+                "add" => {
+                    if content.is_empty() {
+                        return "error: content is empty".to_string();
+                    }
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+                    let entry = content.trim();
+                    if !existing.is_empty() && existing.contains(entry) {
+                        return "already present, skipped".to_string();
+                    }
+                    let mut next = existing.clone();
+                    if !next.is_empty() && !next.ends_with('\n') {
+                        next.push('\n');
+                    }
+                    next.push_str(entry);
+                    next.push('\n');
+                    match std::fs::write(&path, &next) {
+                        Ok(()) => format!("saved {} chars to {}", entry.chars().count(), path.display()),
+                        Err(e) => format!("error writing memory: {}", e),
+                    }
+                }
+                "replace" => {
+                    let old = get("old_text");
+                    let text = std::fs::read_to_string(&path).unwrap_or_default();
+                    if old.is_empty() || !text.contains(&old) {
+                        return "error: old_text not found".to_string();
+                    }
+                    let replaced = text.replacen(&old, content.trim(), 1);
+                    match std::fs::write(&path, &replaced) {
+                        Ok(()) => format!("replaced in {}", path.display()),
+                        Err(e) => format!("error writing memory: {}", e),
+                    }
+                }
+                _ => match std::fs::read_to_string(&path) {
+                    Ok(t) => {
+                        if t.chars().count() > 8000 {
+                            t.chars().take(8000).collect::<String>() + "\n[truncated]"
+                        } else {
+                            t
+                        }
+                    }
+                    Err(_e) => String::new(),
+                },
             }
         }
         other => format!("unknown tool: {}", other),

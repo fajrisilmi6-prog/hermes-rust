@@ -703,3 +703,51 @@ fn write_file_and_patch_tools() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello rust\nline2");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn memory_tool_add_read_replace() {
+    use crate::agent::{dispatch_tool, FunctionCall, ToolCall};
+    let base = std::path::PathBuf::from(format!("/tmp/hr-mem-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("memories")).unwrap();
+    std::env::set_var("HERMES_HOME", &base);
+    let mk = |arguments: String| ToolCall {
+        id: "t1".into(),
+        kind: "function".into(),
+        function: FunctionCall {
+            name: "memory".into(),
+            arguments,
+        },
+    };
+    let r = dispatch_tool(&mk(
+        "{\"action\":\"add\",\"target\":\"memory\",\"content\":\"server has 1.8GiB ram\"}".into(),
+    ));
+    assert!(r.starts_with("saved"), "{}", r);
+    let mem_path = base.join("memories").join("MEMORY.md");
+    assert!(std::fs::read_to_string(&mem_path)
+        .unwrap()
+        .contains("server has 1.8GiB ram"));
+
+    // Duplicate add is skipped.
+    let r2 = dispatch_tool(&mk(
+        "{\"action\":\"add\",\"target\":\"memory\",\"content\":\"server has 1.8GiB ram\"}".into(),
+    ));
+    assert_eq!(r2, "already present, skipped");
+
+    // Read echoes the file.
+    let r3 = dispatch_tool(&mk("{\"action\":\"read\",\"target\":\"memory\"}".into()));
+    assert!(r3.contains("server has 1.8GiB ram"), "{}", r3);
+
+    // Replace works; missing old_text errors.
+    let r4 = dispatch_tool(&mk(
+        "{\"action\":\"replace\",\"target\":\"memory\",\"old_text\":\"1.8GiB\",\"content\":\"2GiB\"}"
+            .into(),
+    ));
+    assert!(r4.starts_with("replaced"), "{}", r4);
+    let r5 = dispatch_tool(&mk(
+        "{\"action\":\"replace\",\"target\":\"memory\",\"old_text\":\"nope\",\"content\":\"x\"}".into(),
+    ));
+    assert!(r5.starts_with("error:"), "{}", r5);
+    std::env::remove_var("HERMES_HOME");
+    let _ = std::fs::remove_dir_all(&base);
+}
