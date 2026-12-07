@@ -506,15 +506,12 @@ fn whatsapp_event_parse_and_urls() {
     assert_eq!(inb.user, "62899");
 
     // Media, delivery receipts, empty and keyless events are skipped.
-    let media: serde_json::Value = serde_json::from_str(
-        r#"{"chatId":"c@s.whatsapp.net","body":"","hasMedia":true}"#,
-    )
-    .unwrap();
+    let media: serde_json::Value =
+        serde_json::from_str(r#"{"chatId":"c@s.whatsapp.net","body":"","hasMedia":true}"#).unwrap();
     assert!(parse_whatsapp_event(&media).is_none());
-    let receipt: serde_json::Value = serde_json::from_str(
-        r#"{"chatId":"c@s.whatsapp.net","body":"ok","isDelivery":true}"#,
-    )
-    .unwrap();
+    let receipt: serde_json::Value =
+        serde_json::from_str(r#"{"chatId":"c@s.whatsapp.net","body":"ok","isDelivery":true}"#)
+            .unwrap();
     assert!(parse_whatsapp_event(&receipt).is_none());
     let blank: serde_json::Value =
         serde_json::from_str(r#"{"chatId":"c@s.whatsapp.net","body":"  "}"#).unwrap();

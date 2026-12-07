@@ -807,13 +807,21 @@ async fn discord_session(
 /// `chatId` is the reply target and session key; `senderId` tells us
 /// who sent it (already allowlist-filtered by the bridge).
 pub fn parse_whatsapp_event(ev: &Value) -> Option<Inbound> {
-    if ev.get("isDelivery").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if ev
+        .get("isDelivery")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         return None;
     }
     if ev.get("deliveryStatus").is_some() {
         return None;
     }
-    if ev.get("hasMedia").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if ev
+        .get("hasMedia")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         return None;
     }
     let body = ev.get("body").and_then(|v| v.as_str())?;
@@ -888,7 +896,12 @@ fn whatsapp_get(url: &str, token: &str) -> Result<(u16, String), String> {
 }
 
 /// One authenticated POST ({chatId, message}) against the bridge /send.
-fn whatsapp_post_send(base: &str, token: &str, chat_id: &str, message: &str) -> Result<u16, String> {
+fn whatsapp_post_send(
+    base: &str,
+    token: &str,
+    chat_id: &str,
+    message: &str,
+) -> Result<u16, String> {
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(30)))
         .build()
@@ -912,7 +925,12 @@ fn whatsapp_post_send(base: &str, token: &str, chat_id: &str, message: &str) -> 
 /// each text message through the agent with a stable per-chat session,
 /// reply with `POST /send`. The bearer token authenticates every
 /// request and never appears in logs. Polls every `poll_secs`.
-pub fn serve_whatsapp(agent: Agent, base: String, token: String, poll_secs: u64) -> Result<(), String> {
+pub fn serve_whatsapp(
+    agent: Agent,
+    base: String,
+    token: String,
+    poll_secs: u64,
+) -> Result<(), String> {
     let mut agent = agent;
     let poll = std::time::Duration::from_secs(poll_secs.max(1));
     eprintln!(
@@ -968,4 +986,3 @@ pub fn serve_whatsapp(agent: Agent, base: String, token: String, poll_secs: u64)
         std::thread::sleep(poll);
     }
 }
-
