@@ -16,6 +16,7 @@ mod gateway;
 #[path = "sessions.rs"]
 mod sessions;
 #[path = "skills.rs"]
+mod media;
 mod skills;
 mod todo;
 mod web;

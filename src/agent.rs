@@ -450,6 +450,29 @@ fn tool_schemas() -> Value {
                 }, "required": ["question"]}}
             }, "required": ["questions"]}
         }},
+        {"type": "function", "function": {
+            "name": "vision_analyze",
+            "description": "Analyze a local image file with a vision model. Returns the model's description/answer.",
+            "parameters": {"type": "object", "properties": {
+                "image_url": {"type": "string", "description": "Local image file path"},
+                "question": {"type": "string", "description": "What to ask about the image"}
+            }, "required": ["image_url", "question"]}
+        }},
+        {"type": "function", "function": {
+            "name": "text_to_speech",
+            "description": "Synthesize text to an mp3 file via the local 9Router audio endpoint.",
+            "parameters": {"type": "object", "properties": {
+                "text": {"type": "string", "description": "Text to speak"},
+                "output_path": {"type": "string", "description": "Destination .mp3 path"}
+            }, "required": ["text", "output_path"]}
+        }},
+        {"type": "function", "function": {
+            "name": "speech_to_text",
+            "description": "Transcribe a local audio file via the local 9Router audio endpoint.",
+            "parameters": {"type": "object", "properties": {
+                "audio_path": {"type": "string", "description": "Local audio file path"}
+            }, "required": ["audio_path"]}
+        }},
     ])
 }
 
@@ -715,6 +738,9 @@ pub fn dispatch_tool(call: &ToolCall) -> String {
         }
         "todo_list" => crate::todo::dispatch_todo(&call.function.arguments),
         "clarify" => crate::agent::clarify_dispatch(&call.function.arguments),
+        "vision_analyze" => crate::media::vision_analyze(get("image_url"), get("question")),
+        "text_to_speech" => crate::media::text_to_speech(get("text"), get("output_path")),
+        "speech_to_text" => crate::media::speech_to_text(get("audio_path")),
         other => format!("unknown tool: {}", other),
     }
 }

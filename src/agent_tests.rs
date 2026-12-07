@@ -827,3 +827,18 @@ fn todo_list_ops_and_clarify_render() {
     std::env::remove_var("HERMES_HOME");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn media_b64_and_mime() {
+    // RFC 4648 vectors.
+    assert_eq!(crate::media::b64_for_test(b""), "");
+    assert_eq!(crate::media::b64_for_test(b"f"), "Zg==");
+    assert_eq!(crate::media::b64_for_test(b"fo"), "Zm8=");
+    assert_eq!(crate::media::b64_for_test(b"foo"), "Zm9v");
+    assert_eq!(crate::media::b64_for_test(b"foobar"), "Zm9vYmFy");
+    // Missing file errors cleanly, no network.
+    let r = crate::media::vision_analyze("/tmp/hr-no-such-image.png", "what?");
+    assert!(r.starts_with("error reading"), "{}", r);
+    let r2 = crate::media::speech_to_text("/tmp/hr-no-such-audio.mp3");
+    assert!(r2.starts_with("error reading"), "{}", r2);
+}
