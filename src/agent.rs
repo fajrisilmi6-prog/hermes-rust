@@ -222,13 +222,22 @@ fn read_streaming_response(
     let chunked = headers.contains("transfer-encoding: chunked");
     let mut rest = buf.split_off(header_end);
 
-    // Decode chunked framing incrementally into `decoded`.
+    // Decode chunked framing incrementally into `decoded`. Bytes already
+    // read past the headers (`rest`) must seed `pending`, otherwise the
+    // first chunk is lost and the decoder waits forever.
     let mut decoded: Vec<u8> = Vec::new();
     let mut pending: Vec<u8> = Vec::new();
     let mut done = false;
     if !chunked {
         decoded.extend_from_slice(&rest);
         rest.clear();
+    } else {
+        pending.extend_from_slice(&rest);
+        match decode_chunks(&mut pending, &mut decoded) {
+            Ok(true) => done = true,
+            Ok(false) => {}
+            Err(e) => return Err(e),
+        }
     }
     while !done {
         let n = stream
