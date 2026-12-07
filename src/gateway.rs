@@ -37,9 +37,11 @@ pub fn parse_inbound(body: &[u8]) -> Option<Inbound> {
         let chat_id = msg
             .get("chat")
             .and_then(|c| c.get("id"))
-            i.as_i64()
+            .and_then(|i| {
+                i.as_i64()
                 .map(|n| n.to_string())
-                .or_else(|| i.as_str().map(|s| s.to_string())));
+                .or_else(|| i.as_str().map(|s| s.to_string()))
+            });
         if let (Some(chat_id), Some(text)) = (chat_id, msg.get("text").and_then(|t| t.as_str())) {
             return Some(Inbound {
                 platform: "telegram".to_string(),
