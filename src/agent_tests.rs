@@ -189,7 +189,9 @@ fn fake_upstream_loop() {
     let agent = Agent::new(cfg, store);
     let mut streamed = String::new();
     let sid = agent
-        .run_prompt(None, "read /etc/hostname please", &mut |t| streamed.push_str(t))
+        .run_prompt(None, "read /etc/hostname please", &mut |t| {
+            streamed.push_str(t)
+        })
         .unwrap();
     handle.join().unwrap();
     assert!(
@@ -212,7 +214,8 @@ fn http_error_surfaces_not_blank_answer() {
     let port = listener.local_addr().unwrap().port();
     let handle = std::thread::spawn(move || {
         let (mut c, _) = listener.accept().unwrap();
-        c.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        c.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
         let _req = read_request(&mut c);
         let body = "{\"error\":{\"message\":\"Missing API key\",\"type\":\"authentication_error\",\"code\":\"invalid_api_key\"}}";
         let resp = format!(
@@ -243,7 +246,11 @@ fn http_error_surfaces_not_blank_answer() {
         "err should carry upstream message: {}",
         err
     );
-    assert!(streamed.is_empty(), "nothing should stream on error: {}", streamed);
+    assert!(
+        streamed.is_empty(),
+        "nothing should stream on error: {}",
+        streamed
+    );
     assert_eq!(agent.store.session_count().unwrap(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
