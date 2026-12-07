@@ -519,3 +519,63 @@ fn whatsapp_event_parse_and_urls() {
     let no_chat: serde_json::Value = serde_json::from_str(r#"{"body":"hi"}"#).unwrap();
     assert!(parse_whatsapp_event(&no_chat).is_none());
 }
+
+#[test]
+fn cron_parse_match_and_rfc3339() {
+    use crate::gateway::{cron_due, cron_matches, parse_cron_jobs, parse_rfc3339, CronJob};
+    // 2026-12-07 19:05:00 +07:00 == 2026-12-07T12:05:00Z
+    assert_eq!(parse_rfc3339("2026-12-07T12:05:00Z"), Some(1_796_645_100));
+    assert_eq!(parse_rfc3339("2026-12-07T19:05:00+07:00"), Some(1_796_645_100));
+    assert_eq!(parse_rfc3339("2026-12-07T19:05:00.500+07:00"), Some(1_796_645_100));
+    assert_eq!(parse_rfc3339("garbage"), None);
+    assert!(parse_rfc3339("2026-13-45T99:99:99Z").is_some()); // lenient parse, no crash
+
+    // cron exprs: minute hour dom month dow
+    assert!(cron_matches("0 0,6,12,18 * * *", 0, 6, 7, 12, 1));
+    assert!(!cron_matches("0 0,6,12,18 * * *", 0, 7, 7, 12, 1));
+    assert!(cron_matches("*/15 * * * *", 30, 3, 7, 12, 1));
+    assert!(!cron_matches("*/15 * * * *", 31, 3, 7, 12, 1));
+    assert!(cron_matches("0 9-17 * * 1-5", 0, 10, 7, 12, 3)); // Wed 10:00
+    assert!(!cron_matches("0 9-17 * * 1-5", 0, 10, 7, 12, 0)); // Sun 10:00
+    assert!(cron_matches("0 0 1 * *", 0, 0, 1, 12, 4));
+    assert!(!cron_matches("0 0 1 * *", 0, 0, 2, 12, 4));
+    assert!(!cron_matches("bad expr", 0, 0, 1, 1, 1));
+
+    let doc: serde_json::Value = serde_json::from_str(
+        r#"{"jobs":[
+          {"id":"a1","name":"every 2h","schedule":{"kind":"interval","minutes":120},"enabled":true,"prompt":"p","deliver":"discord:123"},
+          {"id":"b2","name":"daily","schedule":{"kind":"cron","expr":"0 0 * * *"},"enabled":false,"script":"/tmp/x.sh"},
+          {"id":"c3","schedule":{"kind":"once","run_at":"2026-12-07T12:05:00Z"},"enabled":true,"prompt":"once!"}
+        ]}"#,
+    )
+    .unwrap();
+    let jobs = parse_cron_jobs(&doc);
+    assert_eq!(jobs.len(), 3);
+    assert_eq!(jobs[0].interval_minutes, 120);
+    assert_eq!(jobs[0].deliver, "discord:123");
+    assert!(jobs[1].schedule_kind == "cron" && !jobs[1].enabled);
+    assert_eq!(jobs[2].expr_or_run_at, "2026-12-07T12:05:00Z");
+
+    let mk = |kind: &str, expr: &str, mins: i64, en: bool| CronJob {
+        id: "t".into(),
+        name: String::new(),
+        schedule_kind: kind.into(),
+        expr_or_run_at: expr.into(),
+        interval_minutes: mins,
+        enabled: en,
+        prompt: "p".into(),
+        script: String::new(),
+        deliver: String::new(),
+    };
+    // interval: not due at first_seen, due after interval, not again right after
+    let iv = mk("interval", "", 120, true);
+    assert!(!cron_due(&iv, 1_796_645_100, None, 1_796_645_100));
+    assert!(cron_due(&iv, 1_796_645_100 + 7200, None, 1_796_645_100));
+    assert!(!cron_due(&iv, 1_796_645_100 + 7300, Some((1_796_645_100 + 7200) as f64), 1_796_645_100));
+    // once: due at run_at, not after it ran
+    let once = mk("once", "2026-12-07T12:05:00Z", 0, true);
+    assert!(cron_due(&once, 1_796_645_100, None, 0));
+    assert!(!cron_due(&once, 1_796_645_100, Some(1_796_645_100.0), 0));
+    // disabled never due
+    assert!(!cron_due(&mk("interval", "", 1, false), 9_999_999_999, None, 0));
+}

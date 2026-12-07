@@ -45,6 +45,11 @@ live Python Hermes database during the strangler-port phase.
      `HERMES_RUST_WHATSAPP_BRIDGE_URL` / `WHATSAPP_BRIDGE_URL`
      (default `http://127.0.0.1:3000`); token from
      `HERMES_WHATSAPP_BRIDGE_TOKEN` (env or `~/.hermes/.env`).
+   - `hermes-rust cron` — ticker over the Python `cron/jobs.json`
+     (read-only; state in our own `cron_state` table). Cron exprs,
+     intervals and one-shot jobs; script jobs via `sh`, prompt jobs via
+     the agent; delivery to `discord:` / `whatsapp:` / `telegram:`
+     targets (tokens from env/`.env`), else stderr.
 4. Strangler units from the analyze plan (618 Ready candidates) via
    `rust-anything record/diff/gate`, built only in Actions.
 

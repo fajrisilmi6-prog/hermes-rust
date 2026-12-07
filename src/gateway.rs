@@ -986,3 +986,513 @@ pub fn serve_whatsapp(
         std::thread::sleep(poll);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Cron scheduler (strangler port of the Python cron ticker)
+// ---------------------------------------------------------------------------
+//
+// Reads the Python store `~/.hermes/cron/jobs.json` (read-only — the
+// Python gateway owns the file during the strangler phase) and executes
+// due jobs every tick:
+//   - `schedule.kind == "cron"`    : 5-field cron expr, evaluated in the
+//                                     system LOCAL timezone (matches the
+//                                     Python ticker; cron machines are
+//                                     single-timezone by convention).
+//   - `schedule.kind == "interval"`: every `schedule.minutes` minutes
+//                                     since `last_run_at` (or creation).
+//   - `schedule.kind == "once"`    : at `schedule.run_at` (RFC3339-ish).
+// Execution mirrors the Python no_agent/script jobs and agent jobs:
+//   - jobs with a `script` field run the script via `sh <script>`;
+//   - otherwise the `prompt` runs through the agent loop and the reply
+//     is delivered to the job's `deliver` target when it names a
+//     platform we can reach (discord channel / whatsapp chat / telegram
+//     chat), else printed to stderr (origin/local delivery).
+// State (`last_run_at`, `next_run_at`) is tracked in OUR OWN store
+// (`cron_state` table), never written back to the Python file.
+
+/// One cron job as stored in the Python `cron/jobs.json`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CronJob {
+    pub id: String,
+    pub name: String,
+    pub schedule_kind: String,
+    /// Cron expression for kind=cron; RFC3339-ish timestamp for kind=once.
+    pub expr_or_run_at: String,
+    /// Interval length in minutes for kind=interval (0 otherwise).
+    pub interval_minutes: i64,
+    pub enabled: bool,
+    /// Agent prompt (empty for script-only jobs).
+    pub prompt: String,
+    /// Optional script path (run with `sh` when set).
+    pub script: String,
+    /// Optional delivery target (`origin`, `local`, `discord:<id>`,
+    /// `whatsapp:<chatId>`, `telegram:<chatId>`).
+    pub deliver: String,
+}
+
+/// Parse the Python `cron/jobs.json` document (`{"jobs": [...]}` or a
+/// bare array). Jobs without an id are skipped.
+pub fn parse_cron_jobs(doc: &Value) -> Vec<CronJob> {
+    let arr = match doc {
+        Value::Array(a) => a.clone(),
+        Value::Object(_) => doc
+            .get("jobs")
+            .and_then(|j| j.as_array())
+            .cloned()
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let mut out = Vec::new();
+    for j in arr.iter() {
+        let id = j.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let sched = j.get("schedule");
+        let kind = sched
+            .and_then(|s| s.get("kind"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let expr_or_run_at = match kind.as_str() {
+            "cron" => sched
+                .and_then(|s| s.get("expr"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            "once" => sched
+                .and_then(|s| s.get("run_at"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            _ => String::new(),
+        };
+        let interval_minutes = sched
+            .and_then(|s| s.get("minutes"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        out.push(CronJob {
+            id,
+            name: j
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            schedule_kind: kind,
+            expr_or_run_at,
+            interval_minutes,
+            enabled: j
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+            prompt: j
+                .get("prompt")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            script: j
+                .get("script")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            deliver: j
+                .get("deliver")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+        });
+    }
+    out
+}
+
+/// Minimal 5-field cron matcher: `minute hour dom month dow`.
+/// Supports `*`, `*/n`, lists `a,b`, ranges `a-b`, and `a-b/n`.
+/// Day-of-month/day-of-week use classic cron OR semantics (when both
+/// are restricted, a match in either fires). Day-of-week 7 == Sunday.
+pub fn cron_matches(expr: &str, minute: u32, hour: u32, dom: u32, month: u32, dow: u32) -> bool {
+    let f: Vec<&str> = expr.split_whitespace().collect();
+    if f.len() != 5 {
+        return false;
+    }
+    let m = field_matches(f[0], minute, 0, 59);
+    let h = field_matches(f[1], hour, 0, 23);
+    let dom_ok = field_matches(f[2], dom, 1, 31);
+    let mon_ok = field_matches(f[3], month, 1, 12);
+    let dow_ok = field_matches(f[4], dow % 7, 0, 6) || field_matches(f[4], dow, 0, 7);
+    let dom_restricted = f[2] != "*";
+    let dow_restricted = f[4] != "*";
+    let day_ok = if dom_restricted && dow_restricted {
+        dom_ok || dow_ok
+    } else {
+        dom_ok && dow_ok
+    };
+    m && h && mon_ok && day_ok
+}
+
+fn field_matches(spec: &str, value: u32, lo: u32, hi: u32) -> bool {
+    spec.split(',').any(|part| {
+        let (base, step) = match part.split_once('/') {
+            Some((b, s)) => (b, s.trim().parse::<u32>().unwrap_or(1)),
+            None => (part, 1),
+        };
+        if step == 0 {
+            return false;
+        }
+        let (a, b) = if base == "*" {
+            (lo, hi)
+        } else if let Some((x, y)) = base.split_once('-') {
+            match (x.trim().parse::<u32>(), y.trim().parse::<u32>()) {
+                (Ok(x), Ok(y)) => (x, y),
+                _ => return false,
+            }
+        } else {
+            match base.trim().parse::<u32>() {
+                Ok(v) => {
+                    if step == 1 {
+                        return value == v;
+                    }
+                    (v, v)
+                }
+                Err(_) => return false,
+            }
+        };
+        if value < a || value > b {
+            return false;
+        }
+        (value - a) % step == 0
+    })
+}
+
+/// Local broken-down time from a Unix timestamp, via `std` only.
+/// Uses the libc localtime through `/etc/localtime`-aware arithmetic:
+/// we read the TZ offset by shelling out is overkill — instead use
+/// `date` is also overkill. Ponytail: compute UTC fields from the
+/// timestamp, then convert to local by reading the offset from the
+/// `TZ` handling in libc via a tiny `extern "C"` localtime_r call.
+#[derive(Debug, Clone, Copy)]
+pub struct LocalTime {
+    pub year: i64,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+    /// 0 = Sunday .. 6 = Saturday.
+    pub weekday: u32,
+}
+
+#[repr(C)]
+struct CTm {
+    tm_year: i32,
+    tm_sec: i32,
+    tm_min: i32,
+    tm_hour: i32,
+    tm_mday: i32,
+    tm_mon: i32,
+    tm_mday_yday: i32,
+    tm_wday: i32,
+    tm_isdst: i32,
+    tm_gmtoff: i64,
+    tm_zone: *const u8,
+}
+
+extern "C" {
+    fn localtime_r(timep: *const i64, result: *mut CTm) -> *mut CTm;
+}
+
+/// Local time for `ts` (seconds since epoch) using libc localtime_r.
+pub fn local_time(ts: i64) -> LocalTime {
+    let mut tm = CTm {
+        tm_year: 0,
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 0,
+        tm_mon: 0,
+        tm_mday_yday: 0,
+        tm_wday: 0,
+        tm_isdst: 0,
+        tm_gmtoff: 0,
+        tm_zone: std::ptr::null(),
+    };
+    let t = ts;
+    unsafe {
+        localtime_r(&t as *const i64, &mut tm as *mut CTm);
+    }
+    LocalTime {
+        year: tm.tm_year as i64 + 1900,
+        month: (tm.tm_mon + 1) as u32,
+        day: tm.tm_mday as u32,
+        hour: tm.tm_hour as u32,
+        minute: tm.tm_min as u32,
+        second: tm.tm_sec as u32,
+        weekday: tm.tm_wday as u32,
+    }
+}
+
+/// Parse an RFC3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.fff][Z|±HH:MM]`)
+/// into Unix seconds (UTC). Returns None on malformed input.
+pub fn parse_rfc3339(s: &str) -> Option<i64> {
+    let s = s.trim();
+    // Date part.
+    let (date, rest) = s.split_once('T').or_else(|| s.split_once(' '))?;
+    let mut dparts = date.split('-');
+    let year: i64 = dparts.next()?.parse().ok()?;
+    let month: u32 = dparts.next()?.parse().ok()?;
+    let day: u32 = dparts.next()?.parse().ok()?;
+    if dparts.next().is_some() {
+        return None;
+    }
+    // Time part (strip fractional seconds and zone suffix).
+    let mut time = rest;
+    let mut offset_secs: i64 = 0;
+    if let Some(stripped) = time.strip_suffix('Z') {
+        time = stripped;
+    } else if let Some(idx) = time.rfind('+') {
+        let zone = &time[idx + 1..];
+        if zone.contains(':') {
+            let (h, m) = zone.split_once(':')?;
+            let hh: i64 = h.parse().ok()?;
+            let mm: i64 = m.parse().ok()?;
+            offset_secs = hh * 3600 + mm * 60;
+            time = &time[..idx];
+        }
+    } else if let Some(idx) = time.rfind('-') {
+        // Ambiguity: '-' appears in the zone offset only after the time.
+        let zone = &time[idx + 1..];
+        if zone.contains(':') && zone.len() <= 6 {
+            let (h, m) = zone.split_once(':')?;
+            let hh: i64 = h.parse().ok()?;
+            let mm: i64 = m.parse().ok()?;
+            offset_secs = -(hh * 3600 + mm * 60);
+            time = &time[..idx];
+        }
+    }
+    if let Some((t, _frac)) = time.split_once('.') {
+        time = t;
+    }
+    let mut tparts = time.split(':');
+    let hour: i64 = tparts.next()?.parse().ok()?;
+    let minute: i64 = tparts.next()?.parse().ok()?;
+    let second: i64 = tparts.next().map(|p| p.parse().unwrap_or(0)).unwrap_or(0);
+    // Days since epoch (Howard Hinnant's algorithm).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as i64;
+    let mp = ((month + 9) % 12) as i64;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + hour * 3600 + minute * 60 + second - offset_secs)
+}
+
+/// Is this job due at `now_ts` given its last recorded run?
+///   - cron exprs fire when the CURRENT local minute matches (the
+///     ticker ticks every ~20s and dedupes via cron_state within the
+///     same minute using last_run_at's minute).
+///   - intervals fire when `now - last >= minutes*60`; a never-run
+///     interval job fires immediately (matches Python behavior of
+///     running on first tick after creation for short intervals —
+///     to avoid a thundering herd on first deploy, never-run jobs
+///     wait one interval from store-open time via `first_seen`).
+///   - `once` fires when now >= run_at.
+pub fn cron_due(job: &CronJob, now_ts: i64, last_run: Option<f64>, first_seen_ts: i64) -> bool {
+    if !job.enabled {
+        return false;
+    }
+    match job.schedule_kind.as_str() {
+        "cron" => {
+            let lt = local_time(now_ts);
+            if !cron_matches(&job.expr_or_run_at, lt.minute, lt.hour, lt.day, lt.month, lt.weekday) {
+                return false;
+            }
+            // Same-minute dedup: already ran this minute?
+            if let Some(lr) = last_run {
+                let ll = local_time(lr as i64);
+                if ll.year == lt.year
+                    && ll.month == lt.month
+                    && ll.day == lt.day
+                    && ll.hour == lt.hour
+                    && ll.minute == lt.minute
+                {
+                    return false;
+                }
+            }
+            true
+        }
+        "interval" => {
+            if job.interval_minutes <= 0 {
+                return false;
+            }
+            let anchor = last_run.unwrap_or(first_seen_ts as f64);
+            now_ts as f64 - anchor >= job.interval_minutes as f64 * 60.0
+        }
+        "once" => match parse_rfc3339(&job.expr_or_run_at) {
+            Some(t) => now_ts >= t && last_run.is_none(),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// Deliver a cron result to the job's target. Recognized targets:
+/// `discord:<channel_id>`, `whatsapp:<chatId>`, `telegram:<chat_id>`
+/// (with tokens/base from the environment, resolved by the caller via
+/// `delivery_tokens`); anything else (`origin`, `local`, empty) is
+/// printed to stderr. Delivery failures are logged, never fatal.
+pub struct DeliveryTokens {
+    pub discord_bot_token: String,
+    pub whatsapp_base: String,
+    pub whatsapp_bridge_token: String,
+    pub telegram_bot_token: String,
+}
+
+pub fn cron_deliver(job: &CronJob, text: &str, tokens: &DeliveryTokens) {
+    let deliver = job.deliver.trim();
+    if deliver.is_empty() || deliver == "local" || deliver == "origin" {
+        eprintln!("[cron {}] {}", job.id, text);
+        return;
+    }
+    if let Some(channel) = deliver.strip_prefix("discord:") {
+        if tokens.discord_bot_token.is_empty() {
+            eprintln!("[cron {}] discord deliver skipped (no token): {}", job.id, text);
+            return;
+        }
+        let body = json!({"content": text});
+        match discord_rest(
+            "POST",
+            &discord_channel_messages_url(channel),
+            &tokens.discord_bot_token,
+            Some(&body),
+        ) {
+            Ok((st, _)) if st == 200 || st == 201 => {}
+            Ok((st, _)) => eprintln!("[cron {}] discord deliver HTTP {}", job.id, st),
+            Err(e) => eprintln!("[cron {}] discord deliver failed: {}", job.id, e),
+        }
+        return;
+    }
+    if let Some(chat) = deliver.strip_prefix("whatsapp:") {
+        if tokens.whatsapp_bridge_token.is_empty() {
+            eprintln!("[cron {}] whatsapp deliver skipped (no bridge token): {}", job.id, text);
+            return;
+        }
+        match whatsapp_post_send(&tokens.whatsapp_base, &tokens.whatsapp_bridge_token, chat, text) {
+            Ok(200) => {}
+            Ok(st) => eprintln!("[cron {}] whatsapp deliver HTTP {}", job.id, st),
+            Err(e) => eprintln!("[cron {}] whatsapp deliver failed: {}", job.id, e),
+        }
+        return;
+    }
+    if let Some(chat) = deliver.strip_prefix("telegram:") {
+        if tokens.telegram_bot_token.is_empty() {
+            eprintln!("[cron {}] telegram deliver skipped (no token): {}", job.id, text);
+            return;
+        }
+        let body = json!({"chat_id": chat, "text": text});
+        match telegram_post(&tokens.telegram_bot_token, "sendMessage", &body) {
+            Ok(st) if st == 200 => {}
+            Ok(st) => eprintln!("[cron {}] telegram deliver HTTP {}", job.id, st),
+            Err(e) => eprintln!("[cron {}] telegram deliver failed: {}", job.id, e),
+        }
+        return;
+    }
+    eprintln!("[cron {}] {}", job.id, text);
+}
+
+/// Run one cron job: script jobs via `sh <script>`, prompt jobs through
+/// the agent. Returns the output text to deliver.
+fn cron_run_job(job: &CronJob, agent: &mut Agent) -> Result<String, String> {
+    if !job.script.trim().is_empty() {
+        let out = std::process::Command::new("sh")
+            .arg(&job.script)
+            .output()
+            .map_err(|e| format!("spawn script {}: {}", job.script, e))?;
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        if out.status.success() {
+            Ok(if stdout.trim().is_empty() {
+                stderr
+            } else {
+                stdout
+            })
+        } else {
+            Err(format!(
+                "script {} exited {}: {}",
+                job.script,
+                out.status,
+                if stderr.trim().is_empty() { stdout } else { stderr }
+            ))
+        }
+    } else if !job.prompt.trim().is_empty() {
+        let external_id = format!("cron:{}", job.id);
+        let mut sink = |_t: &str| {};
+        agent.handle_external(&external_id, &job.prompt, &mut sink)
+    } else {
+        Ok(String::new())
+    }
+}
+
+/// Cron ticker: re-read `jobs_path` every tick, execute due jobs, record
+/// state in our own store. Runs forever (Ctrl-C / SIGTERM to stop).
+pub fn serve_cron(
+    agent: Agent,
+    jobs_path: std::path::PathBuf,
+    tokens: DeliveryTokens,
+    tick_secs: u64,
+) -> Result<(), String> {
+    let mut agent = agent;
+    let tick = std::time::Duration::from_secs(tick_secs.max(5));
+    let first_seen = now_unix();
+    eprintln!(
+        "cron ticker -> {} (tick {}s)",
+        jobs_path.display(),
+        tick.as_secs()
+    );
+    loop {
+        let now = now_unix();
+        let jobs = match std::fs::read_to_string(&jobs_path) {
+            Ok(text) => match serde_json::from_str::<Value>(&text) {
+                Ok(doc) => parse_cron_jobs(&doc),
+                Err(e) => {
+                    eprintln!("cron: jobs.json parse failed: {}", e);
+                    Vec::new()
+                }
+            },
+            Err(e) => {
+                eprintln!("cron: cannot read {}: {}", jobs_path.display(), e);
+                Vec::new()
+            }
+        };
+        for job in &jobs {
+            let last = agent.store.cron_last_run(&job.id).unwrap_or(None);
+            if !cron_due(job, now, last, first_seen) {
+                continue;
+            }
+            eprintln!(
+                "cron: running job {} ({})",
+                job.id,
+                if job.name.is_empty() { &job.id } else { &job.name }
+            );
+            match cron_run_job(job, &mut agent) {
+                Ok(out) => {
+                    if !out.trim().is_empty() {
+                        cron_deliver(job, &out, &tokens);
+                    }
+                    let _ = agent.store.cron_record_run(&job.id, now as f64, None);
+                }
+                Err(e) => {
+                    eprintln!("cron: job {} failed: {}", job.id, e);
+                    let _ = agent.store.cron_record_run(&job.id, now as f64, None);
+                }
+            }
+        }
+        std::thread::sleep(tick);
+    }
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}

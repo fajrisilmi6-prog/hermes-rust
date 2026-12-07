@@ -622,6 +622,11 @@ impl Store {
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
+             CREATE TABLE IF NOT EXISTS cron_state (
+                job_id TEXT PRIMARY KEY,
+                last_run_at REAL NOT NULL,
+                next_run_at REAL
+            );
              CREATE TABLE IF NOT EXISTS gateway_sessions (
                 external_id TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL,
@@ -771,13 +776,39 @@ impl Store {
             .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get::<_, i64>(0))
             .map_err(|e| e.to_string())
     }
-}
 
-fn now_secs() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
+    /// Last recorded run time (unix seconds) for a cron job, if any.
+    pub fn cron_last_run(&self, job_id: &str) -> Result<Option<f64>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT last_run_at FROM cron_state WHERE job_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let mut rows = stmt
+            .query(rusqlite::params![job_id])
+            .map_err(|e| e.to_string())?;
+        match rows.next().map_err(|e| e.to_string())? {
+            Some(row) => Ok(Some(row.get::<_, f64>(0).map_err(|e| e.to_string())?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Record a cron job execution (our state only; never the Python file).
+    pub fn cron_record_run(
+        &self,
+        job_id: &str,
+        last_run_at: f64,
+        next_run_at: Option<f64>,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO cron_state (job_id, last_run_at, next_run_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(job_id) DO UPDATE SET last_run_at = excluded.last_run_at,
+                     next_run_at = excluded.next_run_at",
+                rusqlite::params![job_id, last_run_at, next_run_at],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -787,6 +818,13 @@ fn now_secs() -> f64 {
 pub struct Agent {
     pub cfg: AgentConfig,
     pub store: Store,
+}
+
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 impl Agent {

@@ -197,6 +197,70 @@ fn cmd_telegram() -> ExitCode {
     }
 }
 
+fn cmd_cron() -> ExitCode {
+    let jobs_path = hermes_home().join("cron").join("jobs.json");
+    let load = |names: &[&str]| -> String {
+        for n in names {
+            if let Ok(v) = std::env::var(n) {
+                if !v.trim().is_empty() {
+                    return v;
+                }
+            }
+        }
+        for n in names {
+            if let Some(v) = crate::agent::dotenv_key(&hermes_home(), n) {
+                if !v.trim().is_empty() {
+                    return v;
+                }
+            }
+        }
+        String::new()
+    };
+    let tokens = gateway::DeliveryTokens {
+        discord_bot_token: load(&["DISCORD_BOT_TOKEN", "HERMES_RUST_DISCORD_TOKEN"]),
+        whatsapp_base: {
+            let b = load(&["HERMES_RUST_WHATSAPP_BRIDGE_URL", "WHATSAPP_BRIDGE_URL"]);
+            if b.is_empty() {
+                "http://127.0.0.1:3000".to_string()
+            } else {
+                b
+            }
+        },
+        whatsapp_bridge_token: load(&[
+            "HERMES_WHATSAPP_BRIDGE_TOKEN",
+            "HERMES_RUST_WHATSAPP_BRIDGE_TOKEN",
+            "WHATSAPP_BRIDGE_TOKEN",
+        ]),
+        telegram_bot_token: load(&["TELEGRAM_BOT_TOKEN", "HERMES_RUST_TELEGRAM_TOKEN"]),
+    };
+    let tick_secs: u64 = std::env::var("HERMES_RUST_CRON_TICK_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(20);
+    let cfg = match AgentConfig::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("config: {}", e);
+            return ExitCode::from(2);
+        }
+    };
+    let store = match rust_store() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("store: {}", e);
+            return ExitCode::from(2);
+        }
+    };
+    let agent = Agent::new(cfg, store);
+    match gateway::serve_cron(agent, jobs_path, tokens, tick_secs) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("cron: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn cmd_whatsapp() -> ExitCode {
     let base = std::env::var("HERMES_RUST_WHATSAPP_BRIDGE_URL")
         .ok()
@@ -357,6 +421,7 @@ fn main() -> ExitCode {
         Some("telegram") => cmd_telegram(),
         Some("discord") => cmd_discord(),
         Some("whatsapp") => cmd_whatsapp(),
+        Some("cron") => cmd_cron(),
         Some("gateway") => {
             // `gateway [bind]` — default URL from env or 127.0.0.1:8642.
             let bind = args
@@ -373,7 +438,7 @@ fn main() -> ExitCode {
         Some(other) => {
             eprintln!("unknown command: {}", other);
             eprintln!(
-                "usage: hermes-rust [doctor|sessions [rust ]ls [N]|sessions rust show <id>|chat <prompt>|gateway [bind]|telegram|discord|whatsapp]"
+                "usage: hermes-rust [doctor|sessions [rust ]ls [N]|sessions rust show <id>|chat <prompt>|gateway [bind]|telegram|discord|whatsapp|cron]"
             );
             ExitCode::from(2)
         }
