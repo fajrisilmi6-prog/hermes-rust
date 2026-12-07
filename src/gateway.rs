@@ -549,31 +549,6 @@ pub fn serve_discord(agent: Agent, token: String) -> Result<(), String> {
     })
 }
 
-/// Extract `host[:port]` from a ws(s) URL for debug printing.
-fn host_of(url: &str) -> &str {
-    let rest = url
-        .strip_prefix("wss://")
-        .or_else(|| url.strip_prefix("ws://"))
-        .unwrap_or(url);
-    let end = rest.find(['/', '?']).unwrap_or(rest.len());
-    &rest[..end]
-}
-
-/// Extract path+query from a ws(s) URL for debug printing ("/" if none).
-fn path_of(url: &str) -> &str {
-    let rest = url
-        .strip_prefix("wss://")
-        .or_else(|| url.strip_prefix("ws://"))
-        .unwrap_or(url);
-    match rest.find('/') {
-        Some(i) => &rest[i..],
-        None => match rest.find('?') {
-            Some(i) => &rest[i..],
-            None => "/",
-        },
-    }
-}
-
 /// One gateway connection lifecycle. Returns Ok(reason) on clean-ish
 /// close, Err on transport/protocol failure.
 async fn discord_session(
@@ -605,17 +580,12 @@ async fn discord_session(
     }
 
     // 2. Connect (wss via rustls; chatty error strings sans token).
-    // A browser-like User-Agent is sent (harmless; the real fix for
-    // HTTP 400 was using an explicit rustls connector built from
-    // webpki roots instead of connect_async's default, which raced
-    // crypto-provider installation and failed the handshake).
+    // Explicit rustls connector (webpki roots + ring provider) via
+    // connect_async_tls_with_config for a deterministic TLS stack.
+    // The URL must carry a '/' path before '?' (see url build above),
+    // otherwise tungstenite glues the query onto the Host header and
+    // Cloudflare answers HTTP 400 on every handshake.
     let ws_req_url = url.clone();
-    let ws_req_text = format!(
-        "GET {} HTTP/1.1\r\nhost: {}\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: <per-connection>\r\nsec-websocket-version: 13\r\nuser-agent: Mozilla/5.0\r\n\r\n",
-        path_of(&url),
-        host_of(&url)
-    );
-    eprintln!("discord ws request head:\n{}", ws_req_text);
     let mut ws_req = url
         .into_client_request()
         .map_err(|e| format!("discord ws request build failed: {}", e))?;
