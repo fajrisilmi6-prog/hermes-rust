@@ -258,7 +258,8 @@ fn telegram_post(url: &str, body: &Value) -> Result<Value, String> {
         .new_agent();
     let resp = agent
         .post(url)
-        .send_json(body.clone())
+        .header("content-type", "application/json")
+        .send(body.to_string().as_bytes())
         .map_err(|e| format!("telegram request failed: {}", e))?;
     let text = resp
         .into_body()
