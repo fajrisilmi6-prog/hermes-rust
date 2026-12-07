@@ -578,6 +578,7 @@ async fn discord_session(
     // HTTP 400 was using an explicit rustls connector built from
     // webpki roots instead of connect_async's default, which raced
     // crypto-provider installation and failed the handshake).
+    let ws_req_url = url.clone();
     let mut ws_req = url
         .into_client_request()
         .map_err(|e| format!("discord ws request build failed: {}", e))?;
@@ -588,7 +589,7 @@ async fn discord_session(
         ),
     );
     let connector = {
-        let roots = rustls::RootCertStore::empty();
+        let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let cfg = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
@@ -598,7 +599,11 @@ async fn discord_session(
     let (ws, _resp) = connect_async_tls_with_config(ws_req, None, false, Some(connector))
         .await
         .map_err(|e| format!("discord ws connect failed: {}", e))?;
-    eprintln!("discord ws connected ({}): {}", url.split('?').next().unwrap_or(""), "handshake ok");
+    eprintln!(
+        "discord ws connected ({}): {}",
+        ws_req_url.split('?').next().unwrap_or(""),
+        "handshake ok"
+    );
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Message>(32);
     let (writer, reader) = ws.split();
