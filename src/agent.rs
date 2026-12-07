@@ -1286,7 +1286,7 @@ impl Agent {
     /// dispatch; `on_tool_result` receives (tool_name, result) after;
     /// `on_usage` receives (prompt_tokens, completion_tokens) from the
     /// final chunk when the upstream reports usage.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     pub fn run_prompt_ex(
         &self,
         session_id: Option<&str>,

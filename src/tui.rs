@@ -1258,15 +1258,15 @@ fn draw_center(frame: &mut Frame, app: &TuiApp, area: Rect) {
         ]));
         if app.show_timestamps {
             if let Some(ts) = tl.ts {
-                lines.last_mut().map(|l| {
+                if let Some(l) = lines.last_mut() {
                     l.spans.insert(
                         0,
                         Span::styled(
                             format!("[{}] ", fmt_hhmm(ts)),
                             Style::default().fg(Color::Rgb(100, 116, 139)),
                         ),
-                    )
-                });
+                    );
+                }
             }
         }
     }
@@ -1680,7 +1680,7 @@ fn event_loop(
         }
         if last_tick.elapsed() >= Duration::from_millis(120) {
             app.spinner_tick = app.spinner_tick.wrapping_add(1);
-            if app.spinner_tick % 20 == 0 {
+            if app.spinner_tick.is_multiple_of(20) {
                 app.verb_idx = (app.verb_idx + 1) % VERBS.len();
             }
             last_tick = Instant::now();
