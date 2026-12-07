@@ -161,8 +161,7 @@ fn main() -> ExitCode {
                         }
                     },
                     _ => {
-                        let limit: usize =
-                            args.get(3).and_then(|s| s.parse().ok()).unwrap_or(10);
+                        let limit: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(10);
                         cmd_sessions_rust_ls(limit)
                     }
                 },

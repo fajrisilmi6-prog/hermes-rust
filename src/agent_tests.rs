@@ -38,69 +38,106 @@ fn decode_chunks_handles_split_frames() {
 
 #[test]
 fn dispatch_read_file_and_exec() {
-        let dir = std::env::temp_dir().join(format!("hrust-dispatch-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let p = dir.join("probe.txt");
-        std::fs::write(&p, "rust-agent-probe").unwrap();
-        let call = ToolCall {
-            id: "c1".into(),
-            kind: "function".into(),
-            function: FunctionCall {
-                name: "read_file".into(),
-                arguments: format!("{{\"path\":\"{}\"}}", p.display()),
-            },
-        };
-        assert!(dispatch_tool(&call).contains("rust-agent-probe"));
+    let dir = std::env::temp_dir().join(format!("hrust-dispatch-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let p = dir.join("probe.txt");
+    std::fs::write(&p, "rust-agent-probe").unwrap();
+    let call = ToolCall {
+        id: "c1".into(),
+        kind: "function".into(),
+        function: FunctionCall {
+            name: "read_file".into(),
+            arguments: format!("{{\"path\":\"{}\"}}", p.display()),
+        },
+    };
+    assert!(dispatch_tool(&call).contains("rust-agent-probe"));
 
-        let exec_call = ToolCall {
-            id: "c2".into(),
-            kind: "function".into(),
-            function: FunctionCall {
-                name: "exec".into(),
-                arguments: "{\"command\":\"echo rust-exec-ok\"}".into(),
-            },
-        };
-        let out = dispatch_tool(&exec_call);
-        assert!(out.contains("rust-exec-ok"), "got: {}", out);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+    let exec_call = ToolCall {
+        id: "c2".into(),
+        kind: "function".into(),
+        function: FunctionCall {
+            name: "exec".into(),
+            arguments: "{\"command\":\"echo rust-exec-ok\"}".into(),
+        },
+    };
+    let out = dispatch_tool(&exec_call);
+    assert!(out.contains("rust-exec-ok"), "got: {}", out);
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
-    #[test]
-    fn store_roundtrip_persists_messages() {
-        let dir = std::env::temp_dir().join(format!("hrust-store-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let store = Store::open(&dir.join("t.db")).unwrap();
-        let sid = store.create_session("probe title").unwrap();
-        store
-            .append(
-                &sid,
-                &Message {
-                    role: "user".into(),
-                    content: Some("hello rust".into()),
-                    tool_calls: None,
-                    tool_call_id: None,
-                },
-            )
-            .unwrap();
-        store
-            .append(
-                &sid,
-                &Message {
-                    role: "assistant".into(),
-                    content: Some("hi from rust".into()),
-                    tool_calls: None,
-                    tool_call_id: None,
-                },
-            )
-            .unwrap();
-        assert_eq!(store.session_count().unwrap(), 1);
-        let hist = store.history(&sid).unwrap();
-        assert_eq!(hist.len(), 2);
-        assert_eq!(hist[0].content.as_deref(), Some("hello rust"));
-        assert_eq!(hist[1].content.as_deref(), Some("hi from rust"));
-        assert_eq!(store.list_sessions(5).unwrap().len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
+#[test]
+fn store_roundtrip_persists_messages() {
+    let dir = std::env::temp_dir().join(format!("hrust-store-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let store = Store::open(&dir.join("t.db")).unwrap();
+    let sid = store.create_session("probe title").unwrap();
+    store
+        .append(
+            &sid,
+            &Message {
+                role: "user".into(),
+                content: Some("hello rust".into()),
+                tool_calls: None,
+                tool_call_id: None,
+            },
+        )
+        .unwrap();
+    store
+        .append(
+            &sid,
+            &Message {
+                role: "assistant".into(),
+                content: Some("hi from rust".into()),
+                tool_calls: None,
+                tool_call_id: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(store.session_count().unwrap(), 1);
+    let hist = store.history(&sid).unwrap();
+    assert_eq!(hist.len(), 2);
+    assert_eq!(hist[0].content.as_deref(), Some("hello rust"));
+    assert_eq!(hist[1].content.as_deref(), Some("hi from rust"));
+    assert_eq!(store.list_sessions(5).unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Read one full HTTP request: headers up to CRLFCRLF, then exactly
+/// Content-Length body bytes. Reading only once truncated the body and
+/// the socket close sent RST before the client finished writing.
+fn read_request(s: &mut std::net::TcpStream) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let header_end = loop {
+        let n = s.read(&mut chunk).unwrap();
+        if n == 0 {
+            break None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break Some(pos + 4);
+        }
+    };
+    let Some(hend) = header_end else {
+        return String::from_utf8_lossy(&buf).to_string();
+    };
+    let headers = String::from_utf8_lossy(&buf[..hend]).to_string();
+    let mut want = 0usize;
+    for line in headers.lines() {
+        let lower = line.to_ascii_lowercase();
+        if let Some(v) = lower.strip_prefix("content-length:") {
+            want = v.trim().parse().unwrap_or(0);
+        }
     }
+    while buf.len() < hend + want {
+        let n = s.read(&mut chunk).unwrap();
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    String::from_utf8_lossy(&buf).to_string()
+}
 
 /// Fake OpenAI-compatible upstream: first request returns a tool_call
 /// SSE stream, second request returns the final answer. Drives the
@@ -114,13 +151,27 @@ fn fake_upstream_loop() {
         let body2 = "data: {\"choices\":[{\"delta\":{\"content\":\"hostname read ok\"}}]}\n\ndata: [DONE]\n\n";
         for (i, body) in [body1, body2].iter().enumerate() {
             let (mut s, _) = listener.accept().unwrap();
-            let mut buf = vec![0u8; 65536];
-            let n = s.read(&mut buf).unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
-            assert!(req.contains("POST /v1/chat/completions"), "req {}: {}", i, req);
-            assert!(req.contains("\"stream\":true"), "req {}: {}", i, req);
+            s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
+            let req = read_request(&mut s);
+            assert!(
+                req.contains("POST /v1/chat/completions"),
+                "req {}: {}",
+                i,
+                req
+            );
+            assert!(
+                req.contains("\"stream\":true"),
+                "req {}: {}",
+                i,
+                req
+            );
             if i == 1 {
-                assert!(req.contains("\"role\":\"tool\""), "second req must carry tool result: {}", req);
+                assert!(
+                    req.contains("\"role\":\"tool\""),
+                    "second req must carry tool result: {}",
+                    req
+                );
             }
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
@@ -128,6 +179,7 @@ fn fake_upstream_loop() {
                 body
             );
             s.write_all(resp.as_bytes()).unwrap();
+            let _ = s.flush();
         }
     });
 
@@ -142,10 +194,16 @@ fn fake_upstream_loop() {
     let agent = Agent::new(cfg, store);
     let mut streamed = String::new();
     let sid = agent
-        .run_prompt(None, "read /etc/hostname please", &mut |t| streamed.push_str(t))
+        .run_prompt(None, "read /etc/hostname please", &mut |t| {
+            streamed.push_str(t)
+        })
         .unwrap();
     handle.join().unwrap();
-    assert!(streamed.contains("hostname read ok"), "streamed: {}", streamed);
+    assert!(
+        streamed.contains("hostname read ok"),
+        "streamed: {}",
+        streamed
+    );
     let hist = agent.store.history(&sid).unwrap();
     let roles: Vec<&str> = hist.iter().map(|m| m.role.as_str()).collect();
     assert_eq!(roles, vec!["user", "assistant", "tool", "assistant"]);

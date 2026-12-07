@@ -41,8 +41,7 @@ impl AgentConfig {
         let base_url = std::env::var("HERMES_RUST_BASE_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:20128/v1".to_string());
         let api_key = std::env::var("HERMES_RUST_API_KEY").unwrap_or_default();
-        let model = std::env::var("HERMES_RUST_MODEL")
-            .unwrap_or_else(|_| "gpt-5.5".to_string());
+        let model = std::env::var("HERMES_RUST_MODEL").unwrap_or_else(|_| "gpt-5.5".to_string());
         Ok(AgentConfig {
             base_url,
             api_key,
@@ -292,7 +291,10 @@ pub(crate) fn decode_chunks(pending: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<
     }
 }
 
-pub(crate) fn parse_sse(text: &str, on_token: &mut dyn FnMut(&str)) -> (String, Vec<ToolCall>, String) {
+pub(crate) fn parse_sse(
+    text: &str,
+    on_token: &mut dyn FnMut(&str),
+) -> (String, Vec<ToolCall>, String) {
     let mut content = String::new();
     let mut calls: BTreeMap<usize, ToolCall> = BTreeMap::new();
     let mut err = String::new();
@@ -475,9 +477,7 @@ impl Store {
     pub fn list_sessions(&self, limit: usize) -> Result<Vec<String>, String> {
         let mut stmt = self
             .conn
-            .prepare(
-                "SELECT id, title, updated_at FROM sessions ORDER BY updated_at DESC LIMIT ?1",
-            )
+            .prepare("SELECT id, title, updated_at FROM sessions ORDER BY updated_at DESC LIMIT ?1")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![limit as i64], |r| {
@@ -570,7 +570,8 @@ impl Agent {
             let body = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
             let stream = TcpStream::connect((host.as_str(), port))
                 .map_err(|e| format!("connect {}:{}: {}", host, port, e))?;
-            let raw = read_streaming_response(stream, &body, &host, &path, &self.cfg.api_key, on_token)?;
+            let raw =
+                read_streaming_response(stream, &body, &host, &path, &self.cfg.api_key, on_token)?;
             let parsed: Value =
                 serde_json::from_str(&raw).map_err(|e| format!("parse response: {}", e))?;
             let content = parsed
