@@ -34,14 +34,11 @@ pub fn parse_inbound(body: &[u8]) -> Option<Inbound> {
     let v: Value = serde_json::from_slice(body).ok()?;
     // Telegram Bot API update shape first (no top-level `text` field).
     if let Some(msg) = v.get("message") {
-        let chat_id = msg
-            .get("chat")
-            .and_then(|c| c.get("id"))
-            .and_then(|i| {
-                i.as_i64()
-                .map(|n| n.to_string())
-                .or_else(|| i.as_str().map(|s| s.to_string()))
-            });
+        let chat_id = msg.get("chat").and_then(|c| c.get("id")).and_then(|i| {
+            i.as_i64()
+                  .map(|n| n.to_string())
+                  .or_else(|| i.as_str().map(|s| s.to_string()))
+        });
         if let (Some(chat_id), Some(text)) = (chat_id, msg.get("text").and_then(|t| t.as_str())) {
             return Some(Inbound {
                 platform: "telegram".to_string(),

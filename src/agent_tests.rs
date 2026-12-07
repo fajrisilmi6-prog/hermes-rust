@@ -346,7 +346,7 @@ fn dotenv_key_reads_env_file() {
 fn gateway_parses_telegram_and_generic_shapes() {
     use crate::gateway::parse_inbound;
     // Telegram Bot API update shape.
-    let tg = r#"{"update_id":1,"message":{"message_id":9,"from":{"id":42,"username":"fajri"},"chat":{"id":12345,"type":"private"},"text":"halo dari telegram"}"#;
+    let tg = r#"{"update_id":1,"message":{"message_id":9,"from":{"id":42,"username":"fajri"},"chat":{"id":12345,"type":"private"},"text":"halo dari telegram"}}"#;
     let inb = parse_inbound(tg.as_bytes()).unwrap();
     assert_eq!(inb.platform, "telegram");
     assert_eq!(inb.external_id, "12345");
