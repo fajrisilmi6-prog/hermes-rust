@@ -66,8 +66,14 @@ fn yaml_value(v: &str) -> String {
 /// dep; only the three keys the agent needs, quoted values and trailing
 /// comments handled. The model name lives under `default:` (the key the
 /// Python CLI writes).
-pub(crate) fn parse_config_yaml(text: &str) -> Option<(String, String, String)> {
-    let (mut base_url, mut api_key, mut model) = (String::new(), String::new(), String::new());
+pub(crate) fn parse_config_yaml(text: &str) -> Option<(String, String, String, String)> {
+    let (mut base_url, mut api_key, mut model, mut key_env) =
+        (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        );
     let mut in_model = false;
     let mut found = false;
     for raw in text.lines() {
@@ -96,11 +102,101 @@ pub(crate) fn parse_config_yaml(text: &str) -> Option<(String, String, String)> 
             _ => {}
         }
     }
+    // model.* entries win; only fill gaps from custom_providers: pick the
+    // entry whose base_url matches model.base_url (or the first entry).
+    if key_env.is_empty() {
+        let mut first: Option<String> = None;
+        let mut cur_base = String::new();
+        let mut cur_key_env = String::new();
+        let mut in_list = false;
+        let mut saw_entry = false;
+        for raw in text.lines() {
+            let line = raw.trim_end_matches('\r');
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let indent = line.len() - line.trim_start().len();
+            if indent == 0 {
+                in_list = trimmed == "custom_providers:"
+                    || trimmed.starts_with("custom_providers: ");
+                continue;
+            }
+            if !in_list {
+                continue;
+            }
+            if trimmed.starts_with("- ") || trimmed == "-" {
+                if saw_entry {
+                    if first.is_none() {
+                        first = Some(cur_key_env.clone());
+                    }
+                    if !base_url.is_empty() && !cur_base.is_empty() && cur_base == base_url {
+                        key_env = cur_key_env.clone();
+                        break;
+                    }
+                }
+                saw_entry = true;
+                cur_base = String::new();
+                cur_key_env = String::new();
+                if let Some(rest) = trimmed.strip_prefix("- ") {
+                    if let Some((k, v)) = rest.split_once(':') {
+                        match k.trim() {
+                            "base_url" => cur_base = yaml_value(v),
+                            "key_env" => cur_key_env = yaml_value(v),
+                            _ => {}
+                        }
+                    }
+                }
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once(':') {
+                match k.trim() {
+                    "base_url" => cur_base = yaml_value(v),
+                    "key_env" => cur_key_env = yaml_value(v),
+                    _ => {}
+                }
+            }
+        }
+        if key_env.is_empty() && saw_entry {
+            if first.is_none() {
+                first = Some(cur_key_env.clone());
+            }
+            if !base_url.is_empty() && !cur_base.is_empty() && cur_base == base_url {
+                key_env = cur_key_env.clone();
+            } else if let Some(f) = first {
+                key_env = f;
+            }
+        }
+    }
     if found {
-        Some((base_url, api_key, model))
+        Some((base_url, api_key, model, key_env))
     } else {
         None
     }
+}
+
+
+/// Look up a key in `$HERMES_HOME/.env` (KEY=value lines, optional quotes
+/// and `export` prefix). Returns None when unset/absent. Secrets are
+/// never logged by callers.
+pub(crate) fn dotenv_key(home: &Path, name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(home.join(".env")).ok()?;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.strip_prefix("export ").unwrap_or(line).split_once('=') else {
+            continue;
+        };
+        if k.trim() == name {
+            let val = yaml_value(v);
+            if !val.is_empty() {
+                return Some(val);
+            }
+        }
+    }
+    None
 }
 
 /// Precedence: env > config.yaml > built-in defaults.
@@ -108,7 +204,7 @@ pub(crate) fn resolve_config(
     env_base: Option<String>,
     env_key: Option<String>,
     env_model: Option<String>,
-    yaml: Option<(String, String, String)>,
+    yaml: Option<(String, String, String, String)>,
 ) -> AgentConfig {
     let pick = |env: Option<String>, y: String| -> String {
         match env {
@@ -117,16 +213,29 @@ pub(crate) fn resolve_config(
             _ => String::new(),
         }
     };
-    let (yb, yk, ym) = yaml.unwrap_or_default();
+    let (yb, yk, ym, ykenv) = yaml.unwrap_or_default();
     let base_url = pick(env_base, yb);
     let model = pick(env_model, ym);
+    // model.api_key in config.yaml can be stale (Hermes resolves the live
+    // key from the provider's key_env in .env); prefer the .env value when
+    // the provider declared key_env and the env var is present there.
+    let envfile_key = if ykenv.trim().is_empty() {
+        String::new()
+    } else {
+        dotenv_key(&home_dir(), ykenv.trim()).unwrap_or_default()
+    };
+    let api_key = if !envfile_key.trim().is_empty() {
+        envfile_key
+    } else {
+        pick(env_key, yk)
+    };
     AgentConfig {
         base_url: if base_url.trim().is_empty() {
             "http://127.0.0.1:20128/v1".into()
         } else {
             base_url
         },
-        api_key: pick(env_key, yk),
+        api_key,
         model: if model.trim().is_empty() {
             "gpt-5.5".into()
         } else {

@@ -266,7 +266,7 @@ model:
 custom_providers:
   - name: AGY9Router
 "#;
-    let (b, k, m) = parse_config_yaml(text).unwrap();
+    let (b, k, m, _ke) = parse_config_yaml(text).unwrap();
     assert_eq!(b, "http://localhost:20128/v1");
     assert_eq!(k, "sk-secret");
     assert_eq!(m, "AGY");
@@ -275,7 +275,7 @@ custom_providers:
 #[test]
 fn config_yaml_quotes_and_missing_block() {
     let text = "model:\n  default: 'my-model'\n  base_url: \"http://h:1/v1\" # comment\n  api_key: key # trailing\n";
-    let (b, k, m) = parse_config_yaml(text).unwrap();
+    let (b, k, m, _ke) = parse_config_yaml(text).unwrap();
     assert_eq!(m, "my-model");
     assert_eq!(b, "http://h:1/v1");
     assert_eq!(k, "key");
@@ -288,6 +288,7 @@ fn resolve_config_env_wins_then_yaml_then_defaults() {
         "http://yaml:9/v1".into(),
         "yaml-key".into(),
         "yaml-model".into(),
+        String::new(),
     ));
     let c = resolve_config(
         Some("http://env:1/v1".into()),
@@ -306,4 +307,40 @@ fn resolve_config_env_wins_then_yaml_then_defaults() {
     assert_eq!(c.base_url, "http://127.0.0.1:20128/v1");
     assert_eq!(c.model, "gpt-5.5");
     assert!(c.api_key.is_empty());
+}
+
+#[test]
+fn config_yaml_picks_key_env_from_matching_provider() {
+    let text = r#"
+model:
+  default: AGY
+  base_url: http://localhost:20128/v1
+  api_key: stale-key-in-yaml
+custom_providers:
+  - name: other
+    base_url: http://elsewhere:9/v1
+    key_env: OTHER_KEY
+  - name: AGY9Router
+    base_url: http://localhost:20128/v1
+    key_env: LIVE_KEY
+"#;
+    let (_b, _k, _m, ke) = parse_config_yaml(text).unwrap();
+    assert_eq!(ke, "LIVE_KEY");
+}
+
+#[test]
+fn dotenv_key_reads_env_file() {
+    let dir = std::env::temp_dir().join(format!("hrust-dotenv-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::write(
+        dir.join(".env"),
+        "FOO=bar\n# comment\nLIVE_KEY=\"fresh-value\"\nexport OTHER=zzz\n",
+    )
+    .unwrap();
+    assert_eq!(
+        dotenv_key(&dir, "LIVE_KEY").as_deref(),
+        Some("fresh-value")
+    );
+    assert!(dotenv_key(&dir, "MISSING").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
 }
