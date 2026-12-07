@@ -389,6 +389,22 @@ fn tool_schemas() -> Value {
                 "old_text": {"type": "string", "description": "Text to replace (replace)"}
             }, "required": ["action"]}
         }},
+        {"type": "function", "function": {
+            "name": "web_search",
+            "description": "Search the web (DuckDuckGo). Returns titles, URLs, snippets.",
+            "parameters": {"type": "object", "properties": {
+                "query": {"type": "string", "description": "Search query"},
+                "limit": {"type": "integer", "description": "Max results (default 5)"}
+            }, "required": ["query"]}
+        }},
+        {"type": "function", "function": {
+            "name": "web_extract",
+            "description": "Fetch a URL and return its readable text (tags stripped, capped at 12000 chars). No JS rendering.",
+            "parameters": {"type": "object", "properties": {
+                "url": {"type": "string", "description": "http(s) URL to fetch"},
+                "char_limit": {"type": "integer", "description": "Char cap (default 12000)"}
+            }, "required": ["url"]}
+        }},
     ])
 }
 
@@ -553,6 +569,22 @@ pub fn dispatch_tool(call: &ToolCall) -> String {
                     Err(_e) => String::new(),
                 },
             }
+        }
+        "web_search" => {
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(5)
+                .clamp(1, 20) as usize;
+            crate::web::web_search(get("query"), limit)
+        }
+        "web_extract" => {
+            let limit = args
+                .get("char_limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(12000)
+                .clamp(500, 50000) as usize;
+            crate::web::web_extract(get("url"), limit)
         }
         other => format!("unknown tool: {}", other),
     }

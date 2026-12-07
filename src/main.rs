@@ -17,6 +17,7 @@ mod gateway;
 mod sessions;
 #[path = "skills.rs"]
 mod skills;
+mod web;
 
 use agent::{Agent, AgentConfig, Store};
 use sessions::{session_count, sessions_ls};

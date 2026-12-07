@@ -752,3 +752,17 @@ fn memory_tool_add_read_replace() {
     std::env::remove_var("HERMES_HOME");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn web_strip_html_and_ddg_parse() {
+    let html = "<html><head><style>body{color:red}</style><script>var x=1;</script></head><body><h1>Hello &amp; welcome</h1><p>Text <b>bold</b> here.</p></body></html>";
+    let text = crate::web::strip_html(html);
+    assert_eq!(text, "Hello & welcome Text bold here.", "{}", text);
+
+    let ddg = r#"<div class="result"><h2><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage&amp;rut=abc">Example Title</a></h2><a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com">A nice snippet</a></div>"#;
+    let results = crate::web::parse_ddg_html(ddg);
+    assert_eq!(results.len(), 1, "{:?}", results);
+    assert_eq!(results[0].0, "Example Title");
+    assert_eq!(results[0].1, "https://example.com/page");
+    assert_eq!(results[0].2, "A nice snippet");
+}
