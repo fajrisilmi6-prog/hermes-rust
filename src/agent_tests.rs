@@ -676,7 +676,10 @@ fn write_file_and_patch_tools() {
         ),
     ));
     assert!(r.starts_with("wrote"), "{}", r);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello world\nline2");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "hello world\nline2"
+    );
 
     let r2 = dispatch_tool(&mk(
         "patch",
