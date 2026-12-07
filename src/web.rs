@@ -180,11 +180,6 @@ pub fn parse_ddg_html(html: &str) -> Vec<(String, String, String)> {
     results
 }
 
-/// GET a URL; returns (status, body) text.
-pub fn http_get_text(url: &str) -> Result<(u16, String), String> {
-    http_get(url, 30)
-}
-
 /// DuckDuckGo search; returns a compact text digest.
 pub fn web_search(query: &str, limit: usize) -> String {
     let url = format!("https://html.duckduckgo.com/html/?q={}", urlencode(query));
