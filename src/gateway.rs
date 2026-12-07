@@ -556,6 +556,8 @@ async fn discord_session(
     token: &str,
 ) -> Result<String, String> {
     use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
     use tokio_tungstenite::tungstenite::Message;
 
     // 1. Discover the gateway URL.
@@ -571,7 +573,17 @@ async fn discord_session(
     let url = format!("{}{}v=10&encoding=json", base, q);
 
     // 2. Connect (wss via rustls; chatty error strings sans token).
-    let (ws, _resp) = tokio_tungstenite::connect_async(&url)
+    // Discord's edge rejects handshakes without a browser-like
+    // User-Agent: the default tungstenite UA gets HTTP 400. Verified
+    // by hand: identical URL + UA -> 101 Switching Protocols.
+    let mut ws_req = url
+        .into_client_request()
+        .map_err(|e| format!("discord ws request build failed: {}", e))?;
+    ws_req.headers_mut().insert(
+        "user-agent",
+        HeaderValue::from_static("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"),
+    );
+    let (ws, _resp) = tokio_tungstenite::connect_async(ws_req)
         .await
         .map_err(|e| format!("discord ws connect failed: {}", e))?;
 
