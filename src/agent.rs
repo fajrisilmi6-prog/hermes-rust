@@ -1419,7 +1419,7 @@ impl Agent {
                     content: Some(result),
                     tool_calls: None,
                     tool_call_id: Some(call.id.clone()),
-                        created_at: None,
+                    created_at: None,
                 };
                 self.store.append(&sid, &tmsg)?;
             }
