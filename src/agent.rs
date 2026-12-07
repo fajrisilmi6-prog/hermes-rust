@@ -1316,7 +1316,7 @@ impl Agent {
             content: Some(user_text.to_string()),
             tool_calls: None,
             tool_call_id: None,
-        created_at: None,
+            created_at: None,
         };
         self.store.append(&sid, &user_msg)?;
 
@@ -1339,7 +1339,7 @@ impl Agent {
                 content: Some(system_prompt),
                 tool_calls: None,
                 tool_call_id: None,
-            created_at: None,
+                created_at: None,
             }];
             wire.extend(history.iter().cloned());
             let payload = json!({
@@ -1385,7 +1385,7 @@ impl Agent {
                     content: Some(content),
                     tool_calls: None,
                     tool_call_id: None,
-                created_at: None,
+                    created_at: None,
                 };
                 self.store.append(&sid, &msg)?;
                 return Ok(sid);
@@ -1400,7 +1400,7 @@ impl Agent {
                 },
                 tool_calls: Some(tool_calls.clone()),
                 tool_call_id: None,
-            created_at: None,
+                created_at: None,
             };
             self.store.append(&sid, &msg)?;
             for call in &tool_calls {
@@ -1419,7 +1419,7 @@ impl Agent {
                     content: Some(result),
                     tool_calls: None,
                     tool_call_id: Some(call.id.clone()),
-                    created_at: None,
+                        created_at: None,
                 };
                 self.store.append(&sid, &tmsg)?;
             }

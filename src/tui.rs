@@ -221,13 +221,11 @@ impl TuiApp {
             if let Ok(msgs) = store.history(session_id) {
                 for m in msgs {
                     match m.role.as_str() {
-                        "user" => {
-                            self.push_ts(
-                                LineKind::User,
-                                m.content.as_deref().unwrap_or(""),
-                                m.created_at,
-                            )
-                        }
+                        "user" => self.push_ts(
+                            LineKind::User,
+                            m.content.as_deref().unwrap_or(""),
+                            m.created_at,
+                        ),
                         "assistant" => {
                             if let Some(tc) = m.tool_calls.as_ref() {
                                 for call in tc {
@@ -254,11 +252,7 @@ impl TuiApp {
                                     continue;
                                 }
                             }
-                            self.push_ts(
-                                LineKind::Tool,
-                                &preview(res, 200),
-                                m.created_at,
-                            );
+                            self.push_ts(LineKind::Tool, &preview(res, 200), m.created_at);
                         }
                         _ => {}
                     }
@@ -364,7 +358,11 @@ impl TuiApp {
             }
             "/status" => {
                 let (used, _max, approx) = self.context_estimate();
-                let mark = if self.usage_reported && !approx { "" } else { "~" };
+                let mark = if self.usage_reported && !approx {
+                    ""
+                } else {
+                    "~"
+                };
                 self.push(
                     LineKind::System,
                     &format!(
@@ -380,18 +378,25 @@ impl TuiApp {
             }
             "/tools" => {
                 let names = [
-                    "read_file", "write_file", "patch", "exec", "memory", "load_skill",
-                    "skills_list", "delegate_task", "web_search", "web_extract",
-                    "todo_list", "clarify", "vision_analyze", "text_to_speech",
+                    "read_file",
+                    "write_file",
+                    "patch",
+                    "exec",
+                    "memory",
+                    "load_skill",
+                    "skills_list",
+                    "delegate_task",
+                    "web_search",
+                    "web_extract",
+                    "todo_list",
+                    "clarify",
+                    "vision_analyze",
+                    "text_to_speech",
                     "speech_to_text",
                 ];
                 self.push(
                     LineKind::System,
-                    &format!(
-                        "{} tools: {}",
-                        names.len(),
-                        names.join(", ")
-                    ),
+                    &format!("{} tools: {}", names.len(), names.join(", ")),
                 );
             }
             "/skills" => {
@@ -442,7 +447,10 @@ impl TuiApp {
             "/history" => {
                 self.push(
                     LineKind::System,
-                    &format!("{} input-history entries (↑/↓ at the edges)", self.history.len()),
+                    &format!(
+                        "{} input-history entries (↑/↓ at the edges)",
+                        self.history.len()
+                    ),
                 );
             }
             "/title" => {
@@ -926,12 +934,41 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 /// Busy verbs rotating in the status rule, ported from Hermes'
 /// `ui-tui/src/content/verbs.ts`.
 const VERBS: &[&str] = &[
-    "Thinking", "Pondering", "Reflecting", "Analyzing", "Processing", "Computing",
-    "Reasoning", "Deliberating", "Ruminating", "Cogitating", "Contemplating",
-    "Brainstorming", "Working", "Crunching", "Hatching", "Forging", "Conjuring",
-    "Summoning", "Spinning", "Wrangling", "Tinkering", "Crafting", "Baking",
-    "Cooking", "Brewing", "Stirring", "Whirring", "Churning", "Grinding",
-    "Pummeling", "Assembling", "Weaving", "Fabricating", "Building", "Constructing",
+    "Thinking",
+    "Pondering",
+    "Reflecting",
+    "Analyzing",
+    "Processing",
+    "Computing",
+    "Reasoning",
+    "Deliberating",
+    "Ruminating",
+    "Cogitating",
+    "Contemplating",
+    "Brainstorming",
+    "Working",
+    "Crunching",
+    "Hatching",
+    "Forging",
+    "Conjuring",
+    "Summoning",
+    "Spinning",
+    "Wrangling",
+    "Tinkering",
+    "Crafting",
+    "Baking",
+    "Cooking",
+    "Brewing",
+    "Stirring",
+    "Whirring",
+    "Churning",
+    "Grinding",
+    "Pummeling",
+    "Assembling",
+    "Weaving",
+    "Fabricating",
+    "Building",
+    "Constructing",
 ];
 
 /// Word boundary helpers for Alt+B/F/D and Ctrl+W (char indices).
@@ -1084,10 +1121,7 @@ fn draw(frame: &mut Frame, app: &TuiApp) {
         Color::Rgb(74, 222, 128)
     };
     let busy_label = if app.running {
-        let dur = app
-            .turn_started
-            .map(|t| t.elapsed().as_secs())
-            .unwrap_or(0);
+        let dur = app.turn_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
         format!(
             "{} {} ({:02}:{:02})",
             VERBS[app.verb_idx % VERBS.len()],
@@ -1115,7 +1149,11 @@ fn draw(frame: &mut Frame, app: &TuiApp) {
         Span::styled(
             {
                 let (used, _m, approx) = app.context_estimate();
-                let mark = if app.usage_reported && !approx { "" } else { "~" };
+                let mark = if app.usage_reported && !approx {
+                        ""
+                    } else {
+                        "~"
+                    };
                 format!("ctx {} tok{}   ", format_tokens(used), mark)
             },
             Style::default().fg(Color::Rgb(148, 163, 184)),
@@ -1247,7 +1285,15 @@ fn draw_center(frame: &mut Frame, app: &TuiApp, area: Rect) {
         let shown = if app.details_expanded {
             app.reasoning_buf.clone()
         } else {
-            let last: String = app.reasoning_buf.chars().rev().take(300).collect::<String>().chars().rev().collect();
+            let last: String = app
+                .reasoning_buf
+                .chars()
+                .rev()
+                .take(300)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
             last
         };
         for part in shown.split('\n') {
@@ -1435,7 +1481,11 @@ fn draw_right(frame: &mut Frame, app: &TuiApp, area: Rect) {
             Span::styled(
                 {
                     let (used, _m, approx) = app.context_estimate();
-                    let mark = if app.usage_reported && !approx { "" } else { "~" };
+                    let mark = if app.usage_reported && !approx {
+                        ""
+                    } else {
+                        "~"
+                    };
                     format!(" {} tok{}", format_tokens(used), mark)
                 },
                 Style::default().fg(Color::Rgb(226, 232, 240)),
@@ -1504,9 +1554,10 @@ fn run_turn_worker(
 ) -> Result<String, String> {
     let store = crate::main_support::open_rust_store()?;
     let agent = crate::main_support::agent_for_tui(cfg, store);
-    agent
-        .cancelled
-        .store(cancel.load(std::sync::atomic::Ordering::SeqCst), std::sync::atomic::Ordering::SeqCst);
+    agent.cancelled.store(
+        cancel.load(std::sync::atomic::Ordering::SeqCst),
+        std::sync::atomic::Ordering::SeqCst,
+    );
     let tx_tok = tx.clone();
     let tx_think = tx.clone();
     let tx_tool = tx.clone();
@@ -1521,8 +1572,7 @@ fn run_turn_worker(
             if in_think {
                 match rest.find("</think>") {
                     Some(end) => {
-                        let _ =
-                            tx_think.send(TurnMsg::Reasoning(rest[..end].to_string()));
+                        let _ = tx_think.send(TurnMsg::Reasoning(rest[..end].to_string()));
                         rest = rest[end + "</think>".len()..].trim_start();
                         in_think = false;
                     }
@@ -1552,16 +1602,10 @@ fn run_turn_worker(
         &mut on_token,
         Some((
             &mut |name: &str, args: &str| {
-                let _ = tx_tool.send(TurnMsg::ToolStart(
-                    name.to_string(),
-                    args.to_string(),
-                ));
+                let _ = tx_tool.send(TurnMsg::ToolStart(name.to_string(), args.to_string()));
             },
             &mut |name: &str, result: &str| {
-                let _ = tx_res.send(TurnMsg::ToolResult(
-                    name.to_string(),
-                    result.to_string(),
-                ));
+                let _ = tx_res.send(TurnMsg::ToolResult(name.to_string(), result.to_string()));
             },
             &mut |pt: u64, ct: u64| {
                 let _ = tx_use.send(TurnMsg::Usage(pt, ct));
