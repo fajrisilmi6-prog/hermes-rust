@@ -649,7 +649,8 @@ impl Store {
             .conn
             .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get::<_, i64>(0))
             .unwrap_or(0);
-        let id = format!("rust-{}-{}-{}", now as i64, std::process::id(), n);
+        let ms = (now * 1000.0) as i64;
+        let id = format!("rust-{}-{}-{}", ms, std::process::id(), n);
         self.conn
             .execute(
                 "INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
