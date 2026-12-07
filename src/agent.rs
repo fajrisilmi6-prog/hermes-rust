@@ -68,12 +68,7 @@ fn yaml_value(v: &str) -> String {
 /// Python CLI writes).
 pub(crate) fn parse_config_yaml(text: &str) -> Option<(String, String, String, String)> {
     let (mut base_url, mut api_key, mut model, mut key_env) =
-        (
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-        );
+        (String::new(), String::new(), String::new(), String::new());
     let mut in_model = false;
     let mut found = false;
     for raw in text.lines() {
@@ -118,8 +113,8 @@ pub(crate) fn parse_config_yaml(text: &str) -> Option<(String, String, String, S
             }
             let indent = line.len() - line.trim_start().len();
             if indent == 0 {
-                in_list = trimmed == "custom_providers:"
-                    || trimmed.starts_with("custom_providers: ");
+                in_list =
+                    trimmed == "custom_providers:" || trimmed.starts_with("custom_providers: ");
                 continue;
             }
             if !in_list {
@@ -174,7 +169,6 @@ pub(crate) fn parse_config_yaml(text: &str) -> Option<(String, String, String, S
         None
     }
 }
-
 
 /// Look up a key in `$HERMES_HOME/.env` (KEY=value lines, optional quotes
 /// and `export` prefix). Returns None when unset/absent. Secrets are

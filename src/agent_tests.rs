@@ -337,10 +337,7 @@ fn dotenv_key_reads_env_file() {
         "FOO=bar\n# comment\nLIVE_KEY=\"fresh-value\"\nexport OTHER=zzz\n",
     )
     .unwrap();
-    assert_eq!(
-        dotenv_key(&dir, "LIVE_KEY").as_deref(),
-        Some("fresh-value")
-    );
+    assert_eq!(dotenv_key(&dir, "LIVE_KEY").as_deref(), Some("fresh-value"));
     assert!(dotenv_key(&dir, "MISSING").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
