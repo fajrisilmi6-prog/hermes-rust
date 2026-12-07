@@ -71,15 +71,16 @@ fn main() -> ExitCode {
         Some("doctor") | None => cmd_doctor(),
         Some("sessions") => {
             // `sessions ls [N]`
-            let limit: usize = args
-                .get(2)
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(10);
+            let limit: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(10);
             cmd_sessions_ls(limit)
         }
         Some("chat") => {
             let prompt = args[1..].join(" ");
-            cmd_chat(if prompt.is_empty() { "<no prompt>" } else { &prompt })
+            cmd_chat(if prompt.is_empty() {
+                "<no prompt>"
+            } else {
+                &prompt
+            })
         }
         Some("--version") | Some("-V") | Some("version") => {
             println!("hermes-rust {}", env!("CARGO_PKG_VERSION"));
@@ -118,10 +119,8 @@ mod tests {
         let _ = std::fs::remove_file(&db);
         {
             let conn = rusqlite::Connection::open(&db).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE sessions (id TEXT, title TEXT, updated_at INTEGER);",
-            )
-            .unwrap();
+            conn.execute_batch("CREATE TABLE sessions (id TEXT, title TEXT, updated_at INTEGER);")
+                .unwrap();
             conn.execute(
                 "INSERT INTO sessions (id, title, updated_at) VALUES ('s1', 'hello', 1)",
                 [],
