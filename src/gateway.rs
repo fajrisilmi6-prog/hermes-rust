@@ -1044,7 +1044,11 @@ pub fn parse_cron_jobs(doc: &Value) -> Vec<CronJob> {
     };
     let mut out = Vec::new();
     for j in arr.iter() {
-        let id = j.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let id = j
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         if id.is_empty() {
             continue;
         }
@@ -1081,10 +1085,7 @@ pub fn parse_cron_jobs(doc: &Value) -> Vec<CronJob> {
             schedule_kind: kind,
             expr_or_run_at,
             interval_minutes,
-            enabled: j
-                .get("enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true),
+            enabled: j.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
             prompt: j
                 .get("prompt")
                 .and_then(|v| v.as_str())
@@ -1303,7 +1304,14 @@ pub fn cron_due(job: &CronJob, now_ts: i64, last_run: Option<f64>, first_seen_ts
     match job.schedule_kind.as_str() {
         "cron" => {
             let lt = local_time(now_ts);
-            if !cron_matches(&job.expr_or_run_at, lt.minute, lt.hour, lt.day, lt.month, lt.weekday) {
+            if !cron_matches(
+                &job.expr_or_run_at,
+                lt.minute,
+                lt.hour,
+                lt.day,
+                lt.month,
+                lt.weekday,
+            ) {
                 return false;
             }
             // Same-minute dedup: already ran this minute?
@@ -1355,7 +1363,10 @@ pub fn cron_deliver(job: &CronJob, text: &str, tokens: &DeliveryTokens) {
     }
     if let Some(channel) = deliver.strip_prefix("discord:") {
         if tokens.discord_bot_token.is_empty() {
-            eprintln!("[cron {}] discord deliver skipped (no token): {}", job.id, text);
+            eprintln!(
+                "[cron {}] discord deliver skipped (no token): {}",
+                job.id, text
+            );
             return;
         }
         let body = json!({"content": text});
@@ -1373,10 +1384,18 @@ pub fn cron_deliver(job: &CronJob, text: &str, tokens: &DeliveryTokens) {
     }
     if let Some(chat) = deliver.strip_prefix("whatsapp:") {
         if tokens.whatsapp_bridge_token.is_empty() {
-            eprintln!("[cron {}] whatsapp deliver skipped (no bridge token): {}", job.id, text);
+            eprintln!(
+                "[cron {}] whatsapp deliver skipped (no bridge token): {}",
+                job.id, text
+            );
             return;
         }
-        match whatsapp_post_send(&tokens.whatsapp_base, &tokens.whatsapp_bridge_token, chat, text) {
+        match whatsapp_post_send(
+            &tokens.whatsapp_base,
+            &tokens.whatsapp_bridge_token,
+            chat,
+            text,
+        ) {
             Ok(200) => {}
             Ok(st) => eprintln!("[cron {}] whatsapp deliver HTTP {}", job.id, st),
             Err(e) => eprintln!("[cron {}] whatsapp deliver failed: {}", job.id, e),
@@ -1420,7 +1439,11 @@ fn cron_run_job(job: &CronJob, agent: &mut Agent) -> Result<String, String> {
                 "script {} exited {}: {}",
                 job.script,
                 out.status,
-                if stderr.trim().is_empty() { stdout } else { stderr }
+                if stderr.trim().is_empty() {
+                    stdout
+                } else {
+                    stderr
+                }
             ))
         }
     } else if !job.prompt.trim().is_empty() {
@@ -1471,7 +1494,11 @@ pub fn serve_cron(
             eprintln!(
                 "cron: running job {} ({})",
                 job.id,
-                if job.name.is_empty() { &job.id } else { &job.name }
+                if job.name.is_empty() {
+                    &job.id
+                } else {
+                    &job.name
+                }
             );
             match cron_run_job(job, &mut agent) {
                 Ok(out) => {
