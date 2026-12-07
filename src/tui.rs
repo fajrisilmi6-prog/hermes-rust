@@ -323,7 +323,8 @@ impl TuiApp {
         let todo_dir = home.join("todos");
         if let Ok(rd) = std::fs::read_dir(&todo_dir) {
             for e in rd.flatten().take(8) {
-                self.artifacts.push(e.file_name().to_string_lossy().into_owned());
+                self.artifacts
+                    .push(e.file_name().to_string_lossy().into_owned());
             }
         }
         self.artifacts.sort();
@@ -522,10 +523,7 @@ fn draw(frame: &mut Frame, app: &TuiApp) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
-        Span::styled(
-            &app.model,
-            Style::default().fg(Color::Rgb(148, 163, 184)),
-        ),
+        Span::styled(&app.model, Style::default().fg(Color::Rgb(148, 163, 184))),
         Span::raw("  ·  "),
         Span::styled(
             "Antigravity TUI",
@@ -645,14 +643,8 @@ fn draw_left(frame: &mut Frame, app: &TuiApp, area: Rect) {
     }
     for s in &app.skills {
         slines.push(Line::from(vec![
-            Span::styled(
-                "⚡ ",
-                Style::default().fg(Color::Rgb(167, 139, 250)),
-            ),
-            Span::styled(
-                preview(&s.name, 24),
-                Style::default().fg(Color::Rgb(226, 232, 240)),
-            ),
+            Span::styled("⚡ ", Style::default().fg(Color::Rgb(167, 139, 250))),
+            Span::styled(preview(&s.name, 24), Style::default().fg(Color::Rgb(226, 232, 240))),
         ]));
     }
     frame.render_widget(
@@ -804,30 +796,15 @@ fn draw_right(frame: &mut Frame, app: &TuiApp, area: Rect) {
     // Model / runtime status
     let mut mlines: Vec<Line> = vec![
         Line::from(vec![
-            Span::styled(
-                "model  ",
-                Style::default().fg(Color::Rgb(148, 163, 184)),
-            ),
-            Span::styled(
-                &app.model,
-                Style::default().fg(Color::Rgb(226, 232, 240)),
-            ),
+            Span::styled("model  ", Style::default().fg(Color::Rgb(148, 163, 184))),
+            Span::styled(&app.model, Style::default().fg(Color::Rgb(226, 232, 240))),
         ]),
         Line::from(vec![
-            Span::styled(
-                "state  ",
-                Style::default().fg(Color::Rgb(148, 163, 184)),
-            ),
-            Span::styled(
-                &app.status,
-                Style::default().fg(Color::Rgb(226, 232, 240)),
-            ),
+            Span::styled("state  ", Style::default().fg(Color::Rgb(148, 163, 184))),
+            Span::styled(&app.status, Style::default().fg(Color::Rgb(226, 232, 240))),
         ]),
         Line::from(vec![
-            Span::styled(
-                "keys   ",
-                Style::default().fg(Color::Rgb(148, 163, 184)),
-            ),
+            Span::styled("keys   ", Style::default().fg(Color::Rgb(148, 163, 184))),
             Span::styled(
                 "Enter/Ctrl+↵/Esc/^C/PgUp/PgDn/Tab",
                 Style::default().fg(Color::Rgb(226, 232, 240)),

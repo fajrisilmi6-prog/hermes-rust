@@ -16,8 +16,8 @@ mod gateway;
 #[path = "media.rs"]
 mod media;
 pub mod main_support {
-    use crate::{agent_with_skills, rust_store};
     use crate::agent::{Agent, AgentConfig, Store};
+    use crate::{agent_with_skills, rust_store};
 
     pub fn open_rust_store() -> Result<Store, String> {
         rust_store()
@@ -27,12 +27,12 @@ pub mod main_support {
         agent_with_skills(cfg, store)
     }
 }
-mod tui;
 #[path = "sessions.rs"]
 mod sessions;
 #[path = "skills.rs"]
 mod skills;
 mod todo;
+mod tui;
 mod web;
 
 use agent::{Agent, AgentConfig, Store};
