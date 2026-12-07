@@ -533,10 +533,10 @@ pub fn dispatch_tool(call: &ToolCall) -> String {
                 "replace" => {
                     let old = get("old_text");
                     let text = std::fs::read_to_string(&path).unwrap_or_default();
-                    if old.is_empty() || !text.contains(&old) {
+                    if old.is_empty() || !text.contains(old) {
                         return "error: old_text not found".to_string();
                     }
-                    let replaced = text.replacen(&old, content.trim(), 1);
+                    let replaced = text.replacen(old, content.trim(), 1);
                     match std::fs::write(&path, &replaced) {
                         Ok(()) => format!("replaced in {}", path.display()),
                         Err(e) => format!("error writing memory: {}", e),
