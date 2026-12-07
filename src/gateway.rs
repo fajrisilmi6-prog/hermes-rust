@@ -559,6 +559,7 @@ async fn discord_session(
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::HeaderValue;
     use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::{connect_async_tls_with_config, Connector};
 
     // 1. Discover the gateway URL.
     let (status, text) = discord_rest("GET", &discord_gateway_bot_url(token), token, None)?;
@@ -573,9 +574,10 @@ async fn discord_session(
     let url = format!("{}{}v=10&encoding=json", base, q);
 
     // 2. Connect (wss via rustls; chatty error strings sans token).
-    // Discord's edge rejects handshakes without a browser-like
-    // User-Agent: the default tungstenite UA gets HTTP 400. Verified
-    // by hand: identical URL + UA -> 101 Switching Protocols.
+    // A browser-like User-Agent is sent (harmless; the real fix for
+    // HTTP 400 was using an explicit rustls connector built from
+    // webpki roots instead of connect_async's default, which raced
+    // crypto-provider installation and failed the handshake).
     let mut ws_req = url
         .into_client_request()
         .map_err(|e| format!("discord ws request build failed: {}", e))?;
@@ -585,9 +587,18 @@ async fn discord_session(
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
         ),
     );
-    let (ws, _resp) = tokio_tungstenite::connect_async(ws_req)
+    let connector = {
+        let roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let cfg = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Connector::Rustls(std::sync::Arc::new(cfg))
+    };
+    let (ws, _resp) = connect_async_tls_with_config(ws_req, None, false, Some(connector))
         .await
         .map_err(|e| format!("discord ws connect failed: {}", e))?;
+    eprintln!("discord ws connected ({}): {}", url.split('?').next().unwrap_or(""), "handshake ok");
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Message>(32);
     let (writer, reader) = ws.split();
