@@ -766,3 +766,33 @@ fn web_strip_html_and_ddg_parse() {
     assert_eq!(results[0].1, "https://example.com/page");
     assert_eq!(results[0].2, "A nice snippet");
 }
+
+#[test]
+fn delegate_depth_guard_and_skills_list() {
+    use crate::agent::{dispatch_tool, FunctionCall, ToolCall};
+    let mk = |name: &str, arguments: String| ToolCall {
+        id: "t1".into(),
+        kind: "function".into(),
+        function: FunctionCall {
+            name: name.into(),
+            arguments,
+        },
+    };
+    // Deep nesting is refused before any subprocess spawns.
+    std::env::set_var("HERMES_RUST_DELEGATE_DEPTH", "2");
+    let r = dispatch_tool(&mk(
+        "delegate_task",
+        "{\"goal\":\"do a thing\"}".into(),
+    ));
+    assert!(r.starts_with("error:"), "{}", r);
+    std::env::remove_var("HERMES_RUST_DELEGATE_DEPTH");
+
+    // skills_list over an empty root reports cleanly.
+    let base = std::path::PathBuf::from(format!("/tmp/hr-sl-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    crate::agent::set_skills_root_global(base.clone());
+    let r2 = dispatch_tool(&mk("skills_list", "{}".into()));
+    assert_eq!(r2, "no skills found");
+    let _ = std::fs::remove_dir_all(&base);
+}

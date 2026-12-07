@@ -405,6 +405,19 @@ fn tool_schemas() -> Value {
                 "char_limit": {"type": "integer", "description": "Char cap (default 12000)"}
             }, "required": ["url"]}
         }},
+        {"type": "function", "function": {
+            "name": "skills_list",
+            "description": "List installed skills (name — description), one per line.",
+            "parameters": {"type": "object", "properties": {}}
+        }},
+        {"type": "function", "function": {
+            "name": "delegate_task",
+            "description": "Delegate a focused subtask to a fresh hermes-rust chat process and return its answer. Use for independent parallel work or long research, not for quick local facts.",
+            "parameters": {"type": "object", "properties": {
+                "goal": {"type": "string", "description": "What the subagent should accomplish"},
+                "context": {"type": "string", "description": "Background the subagent needs (file paths, facts, constraints)"}
+            }, "required": ["goal"]}
+        }},
     ])
 }
 
@@ -585,6 +598,58 @@ pub fn dispatch_tool(call: &ToolCall) -> String {
                 .unwrap_or(12000)
                 .clamp(500, 50000) as usize;
             crate::web::web_extract(get("url"), limit)
+        }
+        "skills_list" => {
+            let root = crate::agent::skills_root_global();
+            let infos = crate::skills::scan_skills(&root);
+            if infos.is_empty() {
+                return "no skills found".to_string();
+            }
+            let mut out = String::new();
+            for s in &infos {
+                out.push_str(&format!("{} — {}\n", s.name, s.description));
+            }
+            out.trim_end().to_string()
+        }
+        "delegate_task" => {
+            let depth: i64 = std::env::var("HERMES_RUST_DELEGATE_DEPTH")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            if depth >= 2 {
+                return "error: delegation depth limit reached (2)".to_string();
+            }
+            let goal = get("goal");
+            let context = get("context");
+            let prompt = if context.is_empty() {
+                goal.to_string()
+            } else {
+                format!("{}\n\nContext:\n{}", goal, context)
+            };
+            let exe = std::env::current_exe()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_e| "hermes-rust".to_string());
+            match std::process::Command::new("timeout")
+                .arg("240")
+                .arg(&exe)
+                .arg("chat")
+                .arg(&prompt)
+                .env("HERMES_RUST_DELEGATE_DEPTH", (depth + 1).to_string())
+                .output()
+            {
+                Ok(out) => {
+                    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
+                    let se = String::from_utf8_lossy(&out.stderr);
+                    if !se.is_empty() {
+                        s.push_str(&se);
+                    }
+                    if s.chars().count() > 8000 {
+                        s = s.chars().take(8000).collect::<String>() + "\n[truncated]";
+                    }
+                    s.trim().to_string()
+                }
+                Err(e) => format!("error delegating: {}", e),
+            }
         }
         other => format!("unknown tool: {}", other),
     }
