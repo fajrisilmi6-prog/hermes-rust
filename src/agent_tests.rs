@@ -406,3 +406,60 @@ fn telegram_urls_and_poll_parse() {
     }
     assert_eq!(next, 12);
 }
+
+#[test]
+fn discord_payloads_and_message_parse() {
+    use crate::gateway::{
+        discord_channel_messages_url, discord_gateway_bot_url, discord_heartbeat_payload,
+        discord_identify_payload, discord_resume_payload, discord_ws_url_from,
+        parse_discord_message_create,
+    };
+    assert_eq!(
+        discord_gateway_bot_url("T"),
+        "https://discord.com/api/v10/gateway/bot"
+    );
+    let idf = discord_identify_payload("T");
+    assert_eq!(idf["op"], 2);
+    assert_eq!(idf["d"]["token"], "T");
+    assert!(idf["d"]["intents"].as_i64().unwrap() > 0);
+    let res = discord_resume_payload("T", "sess-1", Some(42));
+    assert_eq!(res["op"], 6);
+    assert_eq!(res["d"]["session_id"], "sess-1");
+    assert_eq!(res["d"]["seq"], 42);
+    assert_eq!(discord_heartbeat_payload(Some(7))["d"], 7);
+    assert_eq!(
+        discord_channel_messages_url("999"),
+        "https://discord.com/api/v10/channels/999/messages"
+    );
+    let gw: serde_json::Value =
+        serde_json::from_str(r#"{"url":"wss://gateway.discord.gg","shards":1}"#).unwrap();
+    assert_eq!(discord_ws_url_from(&gw).as_deref(), Some("wss://gateway.discord.gg"));
+
+    // MESSAGE_CREATE from a human in a channel.
+    let ev: serde_json::Value = serde_json::from_str(
+        r#"{"op":0,"t":"MESSAGE_CREATE","s":5,"d":{"id":"111","channel_id":"chan-9","content":"halo discord","author":{"id":"user-1","username":"fajri","bot":false}}}"#,
+    )
+    .unwrap();
+    let inb = parse_discord_message_create(&ev, "bot-1").unwrap();
+    assert_eq!(inb.platform, "discord");
+    assert_eq!(inb.external_id, "chan-9");
+    assert_eq!(inb.text, "halo discord");
+    assert_eq!(inb.user, "fajri");
+
+    // Own messages and other bots are ignored.
+    let own: serde_json::Value = serde_json::from_str(
+        r#"{"op":0,"t":"MESSAGE_CREATE","d":{"channel_id":"c","content":"hi","author":{"id":"bot-1","username":"hermes-rust","bot":true}}}"#,
+    )
+    .unwrap();
+    assert!(parse_discord_message_create(&own, "bot-1").is_none());
+    let other_bot: serde_json::Value = serde_json::from_str(
+        r#"{"op":0,"t":"MESSAGE_CREATE","d":{"channel_id":"c","content":"hi","author":{"id":"x","username":"other","bot":true}}}"#,
+    )
+    .unwrap();
+    assert!(parse_discord_message_create(&other_bot, "bot-1").is_none());
+
+    // Non-message events are ignored.
+    let ready: serde_json::Value =
+        serde_json::from_str(r#"{"op":0,"t":"READY","d":{"session_id":"s"}}"#).unwrap();
+    assert!(parse_discord_message_create(&ready, "").is_none());
+}

@@ -197,6 +197,45 @@ fn cmd_telegram() -> ExitCode {
     }
 }
 
+fn cmd_discord() -> ExitCode {
+    let token = std::env::var("DISCORD_BOT_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("HERMES_RUST_DISCORD_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| crate::agent::dotenv_key(&hermes_home(), "DISCORD_BOT_TOKEN"))
+        .filter(|s| !s.trim().is_empty());
+    let Some(token) = token else {
+        eprintln!("discord: no bot token. Set DISCORD_BOT_TOKEN (env or ~/.hermes/.env).");
+        return ExitCode::from(2);
+    };
+    let cfg = match AgentConfig::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("config: {}", e);
+            return ExitCode::from(2);
+        }
+    };
+    let store = match rust_store() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("store: {}", e);
+            return ExitCode::from(2);
+        }
+    };
+    let agent = Agent::new(cfg, store);
+    match gateway::serve_discord(agent, token) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("discord: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn cmd_gateway(bind: &str) -> ExitCode {
     let cfg = match AgentConfig::from_env() {
         Ok(c) => c,
@@ -257,6 +296,7 @@ fn main() -> ExitCode {
             })
         }
         Some("telegram") => cmd_telegram(),
+        Some("discord") => cmd_discord(),
         Some("gateway") => {
             // `gateway [bind]` — default URL from env or 127.0.0.1:8642.
             let bind = args
@@ -273,7 +313,7 @@ fn main() -> ExitCode {
         Some(other) => {
             eprintln!("unknown command: {}", other);
             eprintln!(
-                "usage: hermes-rust [doctor|sessions [rust ]ls [N]|sessions rust show <id>|chat <prompt>|gateway [bind]|telegram]"
+                "usage: hermes-rust [doctor|sessions [rust ]ls [N]|sessions rust show <id>|chat <prompt>|gateway [bind]|telegram|discord]"
             );
             ExitCode::from(2)
         }

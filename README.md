@@ -35,6 +35,10 @@ live Python Hermes database during the strangler-port phase.
    - `hermes-rust telegram` — live Telegram long-poll (`getUpdates` 30s,
      `sendMessage` replies, `TELEGRAM_ALLOWED_USERS` allowlist). Token from
      `TELEGRAM_BOT_TOKEN` (env or `~/.hermes/.env`). First TLS dep: `ureq`.
+   - `hermes-rust discord` — live Discord gateway (v10): identify/resume,
+     heartbeats, MESSAGE_CREATE → agent → REST reply, reconnect backoff.
+     Token from `DISCORD_BOT_TOKEN` (env or `~/.hermes/.env`). TLS: rustls
+     via `tokio-tungstenite`; agent runs on `spawn_blocking`.
 4. Strangler units from the analyze plan (618 Ready candidates) via
    `rust-anything record/diff/gate`, built only in Actions.
 

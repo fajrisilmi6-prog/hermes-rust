@@ -374,3 +374,361 @@ pub fn serve_telegram(agent: Agent, token: String, allowed_users: Vec<i64>) -> R
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Discord gateway transport (live platform adapter)
+// ---------------------------------------------------------------------------
+
+/// Discord REST base (v10).
+pub const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
+
+/// URL of the gateway bot endpoint (`GET /gateway/bot` response shape:
+/// `{"url": "...", "shards": n, "session_start_limit": {...}}`).
+pub fn discord_gateway_bot_url(token: &str) -> String {
+    format!("{}/gateway/bot", DISCORD_API_BASE)
+}
+
+/// Build the identify payload (opcode 2) for gateway v10.
+pub fn discord_identify_payload(token: &str) -> Value {
+    json!({
+        "op": 2,
+        "d": {
+            "token": token,
+            "intents": 33281,
+            "properties": {
+                "os": "linux",
+                "browser": "hermes-rust",
+                "device": "hermes-rust"
+            }
+        }
+    })
+}
+
+/// Build the resume payload (opcode 6).
+pub fn discord_resume_payload(token: &str, session_id: &str, seq: Option<i64>) -> Value {
+    json!({
+        "op": 6,
+        "d": {
+            "token": token,
+            "session_id": session_id,
+            "seq": seq
+        }
+    })
+}
+
+/// Build the heartbeat payload (opcode 1).
+pub fn discord_heartbeat_payload(seq: Option<i64>) -> Value {
+    json!({"op": 1, "d": seq})
+}
+
+/// Build a channel-message-create REST URL (reply target).
+pub fn discord_channel_messages_url(channel_id: &str) -> String {
+    format!("{}/channels/{}/messages", DISCORD_API_BASE, channel_id)
+}
+
+/// Normalize a MESSAGE_CREATE event into an Inbound, or None when the
+/// event should be ignored (bot's own messages, empty content).
+/// `bot_user_id` is the bot's own user id from READY ("" until known).
+pub fn parse_discord_message_create(ev: &Value, bot_user_id: &str) -> Option<Inbound> {
+    if ev.get("t").and_then(|t| t.as_str()) != Some("MESSAGE_CREATE") {
+        return None;
+    }
+    let d = ev.get("d")?;
+    let author_id = d
+        .get("author")
+        .and_then(|a| a.get("id"))
+        .and_then(|i| i.as_str())
+        .unwrap_or("");
+    if !bot_user_id.is_empty() && author_id == bot_user_id {
+        return None;
+    }
+    if d.get("author")
+        .and_then(|a| a.get("bot"))
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let channel_id = d.get("channel_id").and_then(|c| c.as_str())?;
+    let content = d.get("content").and_then(|c| c.as_str())?;
+    if content.trim().is_empty() {
+        return None;
+    }
+    let user = d
+        .get("author")
+        .and_then(|a| a.get("username"))
+        .and_then(|u| u.as_str())
+        .unwrap_or("")
+        .to_string();
+    Some(Inbound {
+        platform: "discord".to_string(),
+        external_id: channel_id.to_string(),
+        text: content.to_string(),
+        user,
+    })
+}
+
+/// Extract the wss URL for this session from a `gateway.com` or direct
+/// payload: prefer a top-level `url` string starting with `wss://`.
+pub fn discord_ws_url_from(gateway_bot: &Value) -> Option<String> {
+    let url = gateway_bot.get("url").and_then(|u| u.as_str())?;
+    if url.starts_with("wss://") {
+        Some(url.to_string())
+    } else {
+        None
+    }
+}
+
+/// One REST call to api.discord.com with the bot token.
+/// Returns status + body text; the token never appears in errors.
+fn discord_rest(
+    method: &str,
+    url: &str,
+    token: &str,
+    body: Option<&Value>,
+) -> Result<(u16, String), String> {
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .build()
+        .new_agent();
+    let mut req = match method {
+        "GET" => agent.get(url),
+        "POST" => agent.post(url),
+        other => return Err(format!("unsupported method {}", other)),
+    };
+    req = req.header("authorization", format!("Bot {}", token));
+    req = req.header("user-agent", "hermes-rust/0.1.0");
+    let resp = match body {
+        Some(b) => req
+            .header("content-type", "application/json")
+            .send(b.to_string().as_bytes()),
+        None => req.call(),
+    };
+    match resp {
+        Ok(r) => {
+            let status = r.status().as_u16();
+            let text = r
+                .into_body()
+                .read_to_string()
+                .map_err(|e| format!("discord read failed: {}", e))?;
+            Ok((status, text))
+        }
+        Err(ureq::Error::StatusCode(code)) => Ok((code.as_u16(), String::new())),
+        Err(e) => Err(format!("discord request failed: {}", e)),
+    }
+}
+
+/// Run the Discord gateway loop: connect, identify/resume, heartbeat,
+/// answer MESSAGE_CREATE events. Reconnects with backoff. The agent
+/// runs on a blocking thread pool (spawn_blocking) because it is a
+/// synchronous loop over TcpStream; gateway I/O stays async.
+pub fn serve_discord(agent: Agent, token: String) -> Result<(), String> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("tokio runtime: {}", e))?;
+    let agent = std::sync::Arc::new(Mutex::new(agent));
+    rt.block_on(async move {
+        let mut backoff = std::time::Duration::from_secs(1);
+        loop {
+            match discord_session(&agent, &token).await {
+                Ok(reason) => {
+                    eprintln!("discord session ended: {}; reconnecting", reason);
+                }
+                Err(e) => {
+                    eprintln!("discord session error: {}; reconnecting", e);
+                }
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(60));
+        }
+    })
+}
+
+/// One gateway connection lifecycle. Returns Ok(reason) on clean-ish
+/// close, Err on transport/protocol failure.
+async fn discord_session(
+    agent: &std::sync::Arc<Mutex<Agent>>,
+    token: &str,
+) -> Result<String, String> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    // 1. Discover the gateway URL.
+    let (status, text) = discord_rest("GET", &discord_gateway_bot_url(token), token, None)?;
+    if status != 200 {
+        return Err(format!("gateway/bot HTTP {}", status));
+    }
+    let gw: Value = serde_json::from_str(&text).map_err(|e| format!("gateway/bot json: {}", e))?;
+    let ws_url = discord_ws_url_from(&gw).ok_or_else(|| {
+        "gateway/bot response missing wss url".to_string()
+    })?;
+    let url = format!("{}?v=10&encoding=json", ws_url.trim_end_matches('/'));
+
+    // 2. Connect (wss via rustls; chatty error strings sans token).
+    let (mut ws, _resp) = tokio_tungstenite::connect_async(&url)
+        .await
+        .map_err(|e| format!("discord ws connect failed: {}", e))?;
+
+    let mut seq: Option<i64> = None;
+    let mut session_id: Option<String> = None;
+    let mut bot_user_id = String::new();
+    let mut heartbeat_interval: Option<u64> = None;
+    let mut last_heartbeat_ack = std::time::Instant::now();
+    let mut heartbeat_task: Option<tokio::task::JoinHandle<()>> = None;
+
+    // Spawn the heartbeat sender once HELLO gives us the interval.
+    loop {
+        let item = ws.next().await;
+        let Some(item) = item else {
+            return Ok("server closed stream".to_string());
+        };
+        let msg = item.map_err(|e| format!("discord ws read: {}", e))?;
+        let text = match msg {
+            Message::Text(t) => t.to_string(),
+            Message::Ping(p) => {
+                let _ = ws.send(Message::Pong(p)).await;
+                continue;
+            }
+            Message::Close(f) => {
+                return Ok(format!("server close {:?}", f.map(|c| c.code)));
+            }
+            _ => continue,
+        };
+        let ev: Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        if let Some(s) = ev.get("s").and_then(|s| s.as_i64()) {
+            seq = Some(s);
+        }
+        let op = ev.get("op").and_then(|o| o.as_i64()).unwrap_or(-1);
+        match op {
+            10 => {
+                // HELLO: start heartbeat loop + identify/resume.
+                let interval = ev
+                    .get("d")
+                    .and_then(|d| d.get("heartbeat_interval"))
+                    .and_then(|i| i.as_u64())
+                    .unwrap_or(41_250);
+                heartbeat_interval = Some(interval);
+                last_heartbeat_ack = std::time::Instant::now();
+                let seq_now = seq;
+                let tx = {
+                    // Clone a sender handle via split below; here we
+                    // send heartbeats inline using a spawned task that
+                    // owns a cloned writer through a channel is overkill
+                    // for spike 1 — instead heartbeat from the read loop
+                    // timer (see below). Keep interval for the timer.
+                    let _ = seq_now;
+                    interval
+                };
+                let _ = tx;
+                let payload = match &session_id {
+                    Some(sid) => discord_resume_payload(token, sid, seq),
+                    None => discord_identify_payload(token),
+                };
+                ws.send(Message::Text(payload.to_string().into()))
+                    .await
+                    .map_err(|e| format!("discord ws send identify: {}", e))?;
+            }
+            11 => {
+                last_heartbeat_ack = std::time::Instant::now();
+            }
+            0 => {
+                let t = ev.get("t").and_then(|x| x.as_str()).unwrap_or("");
+                match t {
+                    "READY" => {
+                        if let Some(sid) = ev
+                            .get("d")
+                            .and_then(|d| d.get("session_id"))
+                            .and_then(|s| s.as_str())
+                        {
+                            session_id = Some(sid.to_string());
+                        }
+                        if let Some(uid) = ev
+                            .get("d")
+                            .and_then(|d| d.get("user"))
+                            .and_then(|u| u.get("id"))
+                            .and_then(|i| i.as_str())
+                        {
+                            bot_user_id = uid.to_string();
+                        }
+                        eprintln!("discord gateway ready (session resumed={})", session_id.is_some());
+                    }
+                    "RESUMED" => {
+                        eprintln!("discord gateway resumed");
+                    }
+                    "MESSAGE_CREATE" => {
+                        if let Some(inb) = parse_discord_message_create(&ev, &bot_user_id) {
+                            let agent = agent.clone();
+                            let token = token.to_string();
+                            let channel_id = inb.external_id.clone();
+                            let user_text = inb.text.clone();
+                            let external_id = format!("{}:{}", inb.platform, inb.external_id);
+                            match tokio::task::spawn_blocking(move || {
+                                let guard = agent.lock().map_err(|_| "agent mutex poisoned".to_string())?;
+                                let mut sink = |_t: &str| {};
+                                guard.handle_external(&external_id, &user_text, &mut sink)
+                            })
+                            .await
+                            {
+                                Ok(Ok(reply)) => {
+                                    if !reply.trim().is_empty() {
+                                        let body = json!({"content": reply});
+                                        match discord_rest(
+                                            "POST",
+                                            &discord_channel_messages_url(&channel_id),
+                                            &token,
+                                            Some(&body),
+                                        ) {
+                                            Ok((st, _)) if st == 200 || st == 201 => {}
+                                            Ok((st, _)) => {
+                                                eprintln!("discord reply HTTP {}", st)
+                                            }
+                                            Err(e) => eprintln!("discord reply failed: {}", e),
+                                        }
+                                    }
+                                }
+                                Ok(Err(e)) => eprintln!("discord agent error: {}", e),
+                                Err(e) => eprintln!("discord agent task failed: {}", e),
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            7 => {
+                return Ok("server requested reconnect (op 7)".to_string());
+            }
+            9 => {
+                // Invalid session: drop resume state.
+                session_id = None;
+                seq = None;
+                let payload = discord_identify_payload(token);
+                ws.send(Message::Text(payload.to_string().into()))
+                    .await
+                    .map_err(|e| format!("discord ws send identify: {}", e))?;
+            }
+            _ => {}
+        }
+
+        // Heartbeat check: if the interval has elapsed since the last
+        // ACK (or since HELLO), send one heartbeat from here.
+        if let Some(iv) = heartbeat_interval {
+            let due = std::time::Duration::from_millis(iv);
+            if last_heartbeat_ack.elapsed() >= due {
+                let payload = discord_heartbeat_payload(seq);
+                if ws
+                    .send(Message::Text(payload.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    return Err("discord ws send heartbeat failed".to_string());
+                }
+                last_heartbeat_ack = std::time::Instant::now();
+            }
+        }
+        let _ = heartbeat_task.take();
+    }
+}
