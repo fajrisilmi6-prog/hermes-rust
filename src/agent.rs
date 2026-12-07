@@ -65,6 +65,16 @@ pub struct AgentConfig {
 }
 
 fn home_dir() -> PathBuf {
+    home_dir_path()
+}
+
+/// Public alias so sibling modules (todo) can resolve the hermes
+/// home the same way the agent does.
+pub fn home_dir_pub() -> PathBuf {
+    home_dir_path()
+}
+
+fn home_dir_path() -> PathBuf {
     if let Ok(h) = std::env::var("HERMES_HOME") {
         if !h.trim().is_empty() {
             return PathBuf::from(h);
@@ -418,7 +428,59 @@ fn tool_schemas() -> Value {
                 "context": {"type": "string", "description": "Background the subagent needs (file paths, facts, constraints)"}
             }, "required": ["goal"]}
         }},
+        {"type": "function", "function": {
+            "name": "todo_list",
+            "description": "Track task list for multi-step work (3+ steps). One call with full operations list applies atomically. Item: {action: add|patch|remove|complete, content?, old_text?}. Call with operations=[] to read.",
+            "parameters": {"type": "object", "properties": {
+                "operations": {"type": "array", "description": "List of {action, content, old_text} ops", "items": {"type": "object", "properties": {
+                    "action": {"type": "string"},
+                    "content": {"type": "string"},
+                    "old_text": {"type": "string"}
+                }, "required": ["action"]}}
+            }, "required": ["operations"]}
+        }},
+        {"type": "function", "function": {
+            "name": "clarify",
+            "description": "Ask the user one or more questions when a decision is needed. Returns the user answers inline.",
+            "parameters": {"type": "object", "properties": {
+                "questions": {"type": "array", "description": "1-5 questions; each {question, choices?, multi_select?}", "items": {"type": "object", "properties": {
+                    "question": {"type": "string"},
+                    "choices": {"type": "array", "items": {"type": "string"}},
+                    "multi_select": {"type": "boolean"}
+                }, "required": ["question"]}}
+            }, "required": ["questions"]}
+        }},
     ])
+}
+
+/// Render clarify questions to stderr and read one answer line per
+/// question from stdin. Non-interactive stdin (EOF) yields empty
+/// answers instead of blocking forever.
+pub fn clarify_dispatch(arguments: &str) -> String {
+    use std::io::BufRead;
+    let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+    let questions = args.get("questions").and_then(|q| q.as_array()).cloned();
+    let questions = match questions {
+        Some(q) if !q.is_empty() => q,
+        _ => return "error: questions is empty".to_string(),
+    };
+    let stdin = std::io::stdin();
+    let mut lines = stdin.lock().lines();
+    let mut out = String::new();
+    for (i, q) in questions.iter().enumerate() {
+        let text = q.get("question").and_then(|v| v.as_str()).unwrap_or("");
+        eprintln!("Q{}: {}", i + 1, text);
+        if let Some(choices) = q.get("choices").and_then(|c| c.as_array()) {
+            for (j, c) in choices.iter().enumerate() {
+                eprintln!("  {}. {}", j + 1, c.as_str().unwrap_or(""));
+            }
+        }
+        eprintln!("Answer (number or text, empty to skip):");
+        let ans = lines.next().and_then(|l| l.ok()).unwrap_or_default();
+        let ans = ans.trim();
+        out.push_str(&format!("Q{}: {} -> {}\n", i + 1, text, ans));
+    }
+    out.trim_end().to_string()
 }
 
 pub fn dispatch_tool(call: &ToolCall) -> String {
@@ -650,6 +712,12 @@ pub fn dispatch_tool(call: &ToolCall) -> String {
                 }
                 Err(e) => format!("error delegating: {}", e),
             }
+        }
+        "todo_list" => {
+            crate::todo::dispatch_todo(&call.function.arguments)
+        }
+        "clarify" => {
+            crate::agent::clarify_dispatch(&call.function.arguments)
         }
         other => format!("unknown tool: {}", other),
     }

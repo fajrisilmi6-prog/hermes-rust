@@ -793,3 +793,33 @@ fn delegate_depth_guard_and_skills_list() {
     assert_eq!(r2, "no skills found");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn todo_list_ops_and_clarify_render() {
+    let base = std::path::PathBuf::from(format!("/tmp/hr-todo-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    std::env::set_var("HERMES_HOME", &base);
+    std::env::set_var("HERMES_RUST_SESSION", "testsession");
+    let add = crate::todo::dispatch_todo(
+        "{\"operations\":[{\"action\":\"add\",\"content\":\"step one\"},{\"action\":\"add\",\"content\":\"step two\"}]}",
+    );
+    assert!(add.contains("step one") && add.contains("step two"), "{}", add);
+    let complete = crate::todo::dispatch_todo(
+        "{\"operations\":[{\"action\":\"complete\",\"old_text\":\"step one\"}]}",
+    );
+    assert!(complete.contains("[x] step one"), "{}", complete);
+    let read = crate::todo::dispatch_todo("{\"operations\":[]}");
+    assert_eq!(read, complete);
+    let removed = crate::todo::dispatch_todo(
+        "{\"operations\":[{\"action\":\"remove\",\"old_text\":\"step two\"}]}",
+    );
+    assert!(!removed.contains("step two"), "{}", removed);
+    std::env::remove_var("HERMES_RUST_SESSION");
+
+    // Clarify with empty questions errors instead of hanging.
+    let empty = crate::agent::clarify_dispatch("{\"questions\":[]}");
+    assert!(empty.starts_with("error:"), "{}", empty);
+    std::env::remove_var("HERMES_HOME");
+    let _ = std::fs::remove_dir_all(&base);
+}
