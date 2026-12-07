@@ -581,7 +581,9 @@ async fn discord_session(
         .map_err(|e| format!("discord ws request build failed: {}", e))?;
     ws_req.headers_mut().insert(
         "user-agent",
-        HeaderValue::from_static("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"),
+        HeaderValue::from_static(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
+        ),
     );
     let (ws, _resp) = tokio_tungstenite::connect_async(ws_req)
         .await
