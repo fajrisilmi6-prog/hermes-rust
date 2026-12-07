@@ -64,7 +64,19 @@ live Python Hermes database during the strangler-port phase.
      right rail, status bar with spinner/elapsed/session). Turns
      run on a worker thread streaming tokens over a channel;
      PgUp/PgDn scrolls, Tab cycles panels, Esc/Ctrl+C stops or
-     quits, `/new` `/clear` `/quit` slash commands.
+     quits, `/new` `/clear` `/quit` slash commands. Feature pass
+     against the Python Ink TUI: readline editing (Ctrl+A/E/U/K/W,
+     Alt+B/F/D, input history), message queueing while busy,
+     `[HH:MM]` timestamps (`/timestamps`), live tool-call cards
+     (`/details`), a collapsible reasoning block, Hermes busy
+     verbs + a context usage gauge in the status rule, todo
+     glyphs `[x]/[>]`, and a real slash registry (`/stop`,
+     `/status`, `/tools`, `/skills`, `/sessions`, `/history`,
+     `/title`, `/model`); unknown commands error with
+     "not available in hermes-rust yet". Layout stays three-panel
+     per the Antigravity clone request; the Ink one-column layout
+     (huge `ui-tui/` with overlays, model picker, pets) is the
+     known remaining difference.
 4. Strangler units from the analyze plan (618 Ready candidates) via
    `rust-anything record/diff/gate`, built only in Actions.
 
