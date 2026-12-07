@@ -341,6 +341,24 @@ pub struct FunctionCall {
 fn tool_schemas() -> Value {
     json!([
         {"type": "function", "function": {
+            "name": "write_file",
+            "description": "Write a text file (creates parent dirs). Overwrites existing content.",
+            "parameters": {"type": "object", "properties": {
+                "path": {"type": "string", "description": "Absolute or relative file path"},
+                "content": {"type": "string", "description": "Full file content"}
+            }, "required": ["path", "content"]}
+        }},
+        {"type": "function", "function": {
+            "name": "patch",
+            "description": "Replace an exact string in a file. Fails if old_string is not found exactly once (unless replace_all).",
+            "parameters": {"type": "object", "properties": {
+                "path": {"type": "string", "description": "File path"},
+                "old_string": {"type": "string", "description": "Exact text to replace"},
+                "new_string": {"type": "string", "description": "Replacement text"},
+                "replace_all": {"type": "boolean", "description": "Replace all occurrences (default false)"}
+            }, "required": ["path", "old_string", "new_string"]}
+        }},
+        {"type": "function", "function": {
             "name": "read_file",
             "description": "Read a text file and return its contents (truncated to 8000 chars).",
             "parameters": {"type": "object", "properties": {
@@ -368,6 +386,58 @@ pub fn dispatch_tool(call: &ToolCall) -> String {
     let args: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
     let get = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("");
     match call.function.name.as_str() {
+        "write_file" => {
+            let p = get("path");
+            let content = get("content");
+            let path = std::path::Path::new(p);
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    if let Err(e) = std::fs::create_dir_all(parent) {
+                        return format!("error creating dirs for {}: {}", p, e);
+                    }
+                }
+            }
+            match std::fs::write(path, content) {
+                Ok(()) => format!("wrote {} bytes to {}", content.len(), p),
+                Err(e) => format!("error writing {}: {}", p, e),
+            }
+        }
+        "patch" => {
+            let p = get("path");
+            let old = get("old_string");
+            let new = get("new_string");
+            let replace_all = args
+                .get("replace_all")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            match std::fs::read_to_string(p) {
+                Ok(text) => {
+                    if old.is_empty() {
+                        return "error: old_string is empty".to_string();
+                    }
+                    let count = text.matches(old).count();
+                    if count == 0 {
+                        return format!("error: old_string not found in {}", p);
+                    }
+                    if count > 1 && !replace_all {
+                        return format!(
+                            "error: old_string occurs {} times in {}; refine or set replace_all",
+                            count, p
+                        );
+                    }
+                    let replaced = if replace_all {
+                        text.replace(old, new)
+                    } else {
+                        text.replacen(old, new, 1)
+                    };
+                    match std::fs::write(p, &replaced) {
+                        Ok(()) => format!("patched {} ({} occurrence(s))", p, count),
+                        Err(e) => format!("error writing {}: {}", p, e),
+                    }
+                }
+                Err(e) => format!("error reading {}: {}", p, e),
+            }
+        }
         "read_file" => {
             let p = get("path");
             match std::fs::read_to_string(p) {

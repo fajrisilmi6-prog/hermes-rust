@@ -653,3 +653,50 @@ fn context_files_load_soul_memory_user() {
     assert_eq!(crate::agent::load_context_files(&none), "");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn write_file_and_patch_tools() {
+    use crate::agent::{dispatch_tool, ToolCall};
+    let base = std::path::PathBuf::from(format!("/tmp/hr-wf-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let file = base.join("sub").join("a.txt");
+    let mk = |name: &str, arguments: String| ToolCall {
+        id: "t1".into(),
+        kind: "function".into(),
+        function: crate::agent::FunctionCall {
+            name: name.into(),
+            arguments,
+        },
+    };
+    let r = dispatch_tool(&mk(
+        "write_file",
+        format!(
+            "{{\"path\":{},\"content\":\"hello world\\nline2\"}}",
+            serde_json::to_string(&file.to_string_lossy()).unwrap()
+        ),
+    ));
+    assert!(r.starts_with("wrote"), "{}", r);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello world\nline2");
+
+    let r2 = dispatch_tool(&mk(
+        "patch",
+        format!(
+            "{{\"path\":{},\"old_string\":\"world\",\"new_string\":\"rust\"}}",
+            serde_json::to_string(&file.to_string_lossy()).unwrap()
+        ),
+    ));
+    assert!(r2.starts_with("patched"), "{}", r2);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello rust\nline2");
+
+    // Missing old_string -> error, file untouched.
+    let r3 = dispatch_tool(&mk(
+        "patch",
+        format!(
+            "{{\"path\":{},\"old_string\":\"nope\",\"new_string\":\"x\"}}",
+            serde_json::to_string(&file.to_string_lossy()).unwrap()
+        ),
+    ));
+    assert!(r3.starts_with("error:"), "{}", r3);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello rust\nline2");
+    let _ = std::fs::remove_dir_all(&base);
+}
