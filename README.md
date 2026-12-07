@@ -39,6 +39,12 @@ live Python Hermes database during the strangler-port phase.
      heartbeats, MESSAGE_CREATE → agent → REST reply, reconnect backoff.
      Token from `DISCORD_BOT_TOKEN` (env or `~/.hermes/.env`). TLS: rustls
      via `tokio-tungstenite`; agent runs on `spawn_blocking`.
+   - `hermes-rust whatsapp` — live WhatsApp over the local Baileys bridge
+     (`GET /messages` poll drains the queue — bridge already applies
+     DM/group policy — replies via `POST /send`). Bridge URL from
+     `HERMES_RUST_WHATSAPP_BRIDGE_URL` / `WHATSAPP_BRIDGE_URL`
+     (default `http://127.0.0.1:3000`); token from
+     `HERMES_WHATSAPP_BRIDGE_TOKEN` (env or `~/.hermes/.env`).
 4. Strangler units from the analyze plan (618 Ready candidates) via
    `rust-anything record/diff/gate`, built only in Actions.
 

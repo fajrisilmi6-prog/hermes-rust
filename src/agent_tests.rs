@@ -466,3 +466,59 @@ fn discord_payloads_and_message_parse() {
         serde_json::from_str(r#"{"op":0,"t":"READY","d":{"session_id":"s"}}"#).unwrap();
     assert!(parse_discord_message_create(&ready, "").is_none());
 }
+
+#[test]
+fn whatsapp_event_parse_and_urls() {
+    use crate::gateway::{
+        parse_whatsapp_event, whatsapp_health_url, whatsapp_messages_url, whatsapp_send_url,
+    };
+    assert_eq!(
+        whatsapp_messages_url("http://127.0.0.1:3000/"),
+        "http://127.0.0.1:3000/messages"
+    );
+    assert_eq!(
+        whatsapp_send_url("http://127.0.0.1:3000"),
+        "http://127.0.0.1:3000/send"
+    );
+    assert_eq!(
+        whatsapp_health_url("http://127.0.0.1:3000"),
+        "http://127.0.0.1:3000/health"
+    );
+
+    // Plain DM text from a human.
+    let ev: serde_json::Value = serde_json::from_str(
+        r#"{"messageId":"m1","chatId":"62812@s.whatsapp.net","senderId":"62812@s.whatsapp.net","senderName":"Fajri","isGroup":false,"body":"halo wa","hasMedia":false,"timestamp":1}"#,
+    )
+    .unwrap();
+    let inb = parse_whatsapp_event(&ev).unwrap();
+    assert_eq!(inb.platform, "whatsapp");
+    assert_eq!(inb.external_id, "62812@s.whatsapp.net");
+    assert_eq!(inb.text, "halo wa");
+    assert_eq!(inb.user, "Fajri");
+
+    // Group message: chatId is the reply target.
+    let grp: serde_json::Value = serde_json::from_str(
+        r#"{"messageId":"m2","chatId":"120363@g.us","senderId":"62899@s.whatsapp.net","body":"halo grup","hasMedia":false}"#,
+    )
+    .unwrap();
+    let inb = parse_whatsapp_event(&grp).unwrap();
+    assert_eq!(inb.external_id, "120363@g.us");
+    assert_eq!(inb.user, "62899");
+
+    // Media, delivery receipts, empty and keyless events are skipped.
+    let media: serde_json::Value = serde_json::from_str(
+        r#"{"chatId":"c@s.whatsapp.net","body":"","hasMedia":true}"#,
+    )
+    .unwrap();
+    assert!(parse_whatsapp_event(&media).is_none());
+    let receipt: serde_json::Value = serde_json::from_str(
+        r#"{"chatId":"c@s.whatsapp.net","body":"ok","isDelivery":true}"#,
+    )
+    .unwrap();
+    assert!(parse_whatsapp_event(&receipt).is_none());
+    let blank: serde_json::Value =
+        serde_json::from_str(r#"{"chatId":"c@s.whatsapp.net","body":"  "}"#).unwrap();
+    assert!(parse_whatsapp_event(&blank).is_none());
+    let no_chat: serde_json::Value = serde_json::from_str(r#"{"body":"hi"}"#).unwrap();
+    assert!(parse_whatsapp_event(&no_chat).is_none());
+}

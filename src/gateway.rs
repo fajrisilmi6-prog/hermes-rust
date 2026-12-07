@@ -800,3 +800,172 @@ async fn discord_session(
         }
     }
 }
+/// Normalize one bridge `/messages` event into an Inbound, or None to
+/// skip it. Only plain text messages count: the bridge sets
+/// `hasMedia` for media events, and delivery receipts (`isDelivery` /
+/// `deliveryStatus`) plus poll updates carry no user text for us.
+/// `chatId` is the reply target and session key; `senderId` tells us
+/// who sent it (already allowlist-filtered by the bridge).
+pub fn parse_whatsapp_event(ev: &Value) -> Option<Inbound> {
+    if ev.get("isDelivery").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    if ev.get("deliveryStatus").is_some() {
+        return None;
+    }
+    if ev.get("hasMedia").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    let body = ev.get("body").and_then(|v| v.as_str())?;
+    if body.trim().is_empty() {
+        return None;
+    }
+    // Self-chat echoes of our own replies are dropped by the bridge;
+    // a `fromMe` flag here means the owner talking to themselves —
+    // keep those (bridge mode=self-chat relies on them).
+    let chat_id = ev.get("chatId").and_then(|v| v.as_str())?;
+    if chat_id.is_empty() {
+        return None;
+    }
+    let user = ev
+        .get("senderName")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            ev.get("senderId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim_end_matches("@s.whatsapp.net")
+                .trim_end_matches("@lid")
+                .to_string()
+        });
+    Some(Inbound {
+        platform: "whatsapp".to_string(),
+        external_id: chat_id.to_string(),
+        text: body.to_string(),
+        user,
+    })
+}
+
+/// URL of the bridge messages endpoint (drains the queue).
+pub fn whatsapp_messages_url(base: &str) -> String {
+    format!("{}/messages", base.trim_end_matches('/'))
+}
+
+/// URL of the bridge send endpoint.
+pub fn whatsapp_send_url(base: &str) -> String {
+    format!("{}/send", base.trim_end_matches('/'))
+}
+
+/// URL of the bridge health endpoint.
+pub fn whatsapp_health_url(base: &str) -> String {
+    format!("{}/health", base.trim_end_matches('/'))
+}
+
+/// One authenticated GET against the local bridge. Returns (status, body).
+fn whatsapp_get(url: &str, token: &str) -> Result<(u16, String), String> {
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(15)))
+        .build()
+        .new_agent();
+    let resp = agent
+        .get(url)
+        .header("authorization", format!("Bearer {}", token))
+        .call();
+    match resp {
+        Ok(r) => {
+            let status = r.status().as_u16();
+            let text = r
+                .into_body()
+                .read_to_string()
+                .map_err(|e| format!("whatsapp read failed: {}", e))?;
+            Ok((status, text))
+        }
+        Err(ureq::Error::StatusCode(code)) => Ok((code, String::new())),
+        Err(e) => Err(format!("whatsapp request failed: {}", e)),
+    }
+}
+
+/// One authenticated POST ({chatId, message}) against the bridge /send.
+fn whatsapp_post_send(base: &str, token: &str, chat_id: &str, message: &str) -> Result<u16, String> {
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .build()
+        .new_agent();
+    let body = json!({"chatId": chat_id, "message": message});
+    let resp = agent
+        .post(&whatsapp_send_url(base))
+        .header("authorization", format!("Bearer {}", token))
+        .header("content-type", "application/json")
+        .send(body.to_string().as_bytes());
+    match resp {
+        Ok(r) => Ok(r.status().as_u16()),
+        Err(ureq::Error::StatusCode(code)) => Ok(code),
+        Err(e) => Err(format!("whatsapp send failed: {}", e)),
+    }
+}
+
+/// Live WhatsApp transport over the local Baileys bridge (default
+/// `http://127.0.0.1:3000`): poll `GET /messages` (the bridge drains its
+/// queue on every call and has already applied DM/group policy), run
+/// each text message through the agent with a stable per-chat session,
+/// reply with `POST /send`. The bearer token authenticates every
+/// request and never appears in logs. Polls every `poll_secs`.
+pub fn serve_whatsapp(agent: Agent, base: String, token: String, poll_secs: u64) -> Result<(), String> {
+    let mut agent = agent;
+    let poll = std::time::Duration::from_secs(poll_secs.max(1));
+    eprintln!(
+        "whatsapp bridge transport -> {} (poll {}s)",
+        whatsapp_health_url(&base),
+        poll.as_secs()
+    );
+    loop {
+        let (status, text) = match whatsapp_get(&whatsapp_messages_url(&base), &token) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("whatsapp poll failed: {}; retrying", e);
+                std::thread::sleep(poll);
+                continue;
+            }
+        };
+        if status != 200 {
+            eprintln!("whatsapp poll HTTP {}; retrying", status);
+            std::thread::sleep(poll);
+            continue;
+        }
+        let events: Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(_) => {
+                std::thread::sleep(poll);
+                continue;
+            }
+        };
+        let Some(arr) = events.as_array() else {
+            std::thread::sleep(poll);
+            continue;
+        };
+        for ev in arr {
+            let Some(inb) = parse_whatsapp_event(ev) else {
+                continue;
+            };
+            let external_id = format!("{}:{}", inb.platform, inb.external_id);
+            let mut sink = |_t: &str| {};
+            match agent.handle_external(&external_id, &inb.text, &mut sink) {
+                Ok(reply) => {
+                    if reply.trim().is_empty() {
+                        continue;
+                    }
+                    match whatsapp_post_send(&base, &token, &inb.external_id, &reply) {
+                        Ok(st) if st == 200 => {}
+                        Ok(st) => eprintln!("whatsapp reply HTTP {}", st),
+                        Err(e) => eprintln!("whatsapp reply failed: {}", e),
+                    }
+                }
+                Err(e) => eprintln!("whatsapp agent error: {}", e),
+            }
+        }
+        std::thread::sleep(poll);
+    }
+}
+
