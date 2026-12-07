@@ -57,6 +57,14 @@ live Python Hermes database during the strangler-port phase.
      `memories/USER.md` are loaded from the Hermes home at startup
      and injected into the system prompt (same files the Python
      gateway uses; 8000-char cap each).
+   - `hermes-rust tui` — interactive terminal UI cloned from
+     Antigravity's agent surface: dark three-panel IDE layout
+     (SESSIONS + SKILLS left rail, chat transcript with a glowing
+     indigo prompt box center, ARTIFACTS + TASK LIST + RUNTIME
+     right rail, status bar with spinner/elapsed/session). Turns
+     run on a worker thread streaming tokens over a channel;
+     PgUp/PgDn scrolls, Tab cycles panels, Esc/Ctrl+C stops or
+     quits, `/new` `/clear` `/quit` slash commands.
 4. Strangler units from the analyze plan (618 Ready candidates) via
    `rust-anything record/diff/gate`, built only in Actions.
 
