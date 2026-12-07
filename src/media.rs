@@ -19,7 +19,11 @@ fn b64_encode(data: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
     for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         out.push(TABLE[(b[0] >> 2) as usize] as char);
         out.push(TABLE[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
         if chunk.len() > 1 {
@@ -88,11 +92,7 @@ pub fn vision_analyze(image_path: &str, question: &str) -> String {
         return "error: image larger than 8 MiB".to_string();
     }
     let model = std::env::var("HERMES_RUST_VISION_MODEL").unwrap_or_else(|_| "AGY".to_string());
-    let uri = format!(
-        "data:{};base64,{}",
-        mime_for(image_path),
-        b64_encode(&data)
-    );
+    let uri = format!("data:{};base64,{}", mime_for(image_path), b64_encode(&data));
     let body = json!({
         "model": model,
         "messages": [{

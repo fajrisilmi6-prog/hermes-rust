@@ -13,10 +13,10 @@ mod agent;
 mod agent_tests;
 #[path = "gateway.rs"]
 mod gateway;
-#[path = "sessions.rs"]
-mod sessions;
 #[path = "media.rs"]
 mod media;
+#[path = "sessions.rs"]
+mod sessions;
 #[path = "skills.rs"]
 mod skills;
 mod todo;
