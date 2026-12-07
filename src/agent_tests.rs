@@ -780,10 +780,7 @@ fn delegate_depth_guard_and_skills_list() {
     };
     // Deep nesting is refused before any subprocess spawns.
     std::env::set_var("HERMES_RUST_DELEGATE_DEPTH", "2");
-    let r = dispatch_tool(&mk(
-        "delegate_task",
-        "{\"goal\":\"do a thing\"}".into(),
-    ));
+    let r = dispatch_tool(&mk("delegate_task", "{\"goal\":\"do a thing\"}".into()));
     assert!(r.starts_with("error:"), "{}", r);
     std::env::remove_var("HERMES_RUST_DELEGATE_DEPTH");
 

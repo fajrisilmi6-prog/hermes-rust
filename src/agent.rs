@@ -670,7 +670,7 @@ pub fn skills_root_global() -> std::path::PathBuf {
     SKILLS_ROOT.with(|r| r.borrow().clone())
 }
 
-fn set_skills_root_global(p: std::path::PathBuf) {
+pub fn set_skills_root_global(p: std::path::PathBuf) {
     SKILLS_ROOT.with(|r| *r.borrow_mut() = p);
 }
 
