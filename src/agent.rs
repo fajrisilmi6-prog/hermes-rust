@@ -374,18 +374,18 @@ pub fn dispatch_tool(call: &ToolCall) -> String {
                 Err(e) => format!("error running command: {}", e),
             }
         }
-        "load_skill" => match crate::skills::load_skill_body(
-            &crate::agent::skills_root_global(),
-            get("name"),
-        ) {
-            Ok(mut body) => {
-                if body.chars().count() > 12000 {
-                    body = body.chars().take(12000).collect::<String>() + "\n[truncated]";
+        "load_skill" => {
+            match crate::skills::load_skill_body(&crate::agent::skills_root_global(), get("name"))
+            {
+                Ok(mut body) => {
+                    if body.chars().count() > 12000 {
+                        body = body.chars().take(12000).collect::<String>() + "\n[truncated]";
+                    }
+                    body
                 }
-                body
-            }
                 Err(e) => format!("error: {}", e),
-        },
+            }
+        }
         other => format!("unknown tool: {}", other),
     }
 }

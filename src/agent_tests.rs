@@ -599,7 +599,8 @@ fn cron_parse_match_and_rfc3339() {
 #[test]
 fn skills_scan_parse_and_load() {
     use crate::skills::{load_skill_body, parse_frontmatter, scan_skills, skill_body};
-    let md = "---\nname: demo-skill\ndescription: Use for demo things.\n---\n\n# Demo\n\nBody text.\n";
+    let md =
+        "---\nname: demo-skill\ndescription: Use for demo things.\n---\n\n# Demo\n\nBody text.\n";
     let (name, desc) = parse_frontmatter(md, "fallback");
     assert_eq!(name, "demo-skill");
     assert_eq!(desc, "Use for demo things.");
@@ -611,8 +612,7 @@ fn skills_scan_parse_and_load() {
     assert_eq!(d2, "");
 
     // Scan a temp tree: flat + one nested category level.
-    let base =
-        std::path::PathBuf::from(format!("/tmp/hr-skills-test-{}", std::process::id()));
+    let base = std::path::PathBuf::from(format!("/tmp/hr-skills-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(base.join("demo-skill")).unwrap();
     std::fs::create_dir_all(base.join("cat").join("nested-skill")).unwrap();

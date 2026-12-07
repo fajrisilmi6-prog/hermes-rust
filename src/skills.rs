@@ -75,7 +75,7 @@ pub fn skill_body(text: &str) -> String {
         if line.trim() == "---" {
             markers += 1;
             if markers == 2 {
-                return text[offset + line.len()..].trim_start().to_string();
+                return text[offset + line.len()..].trim_start_matches('\n').trim_end().to_string();
             }
         }
         offset += line.len();
