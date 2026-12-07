@@ -644,7 +644,10 @@ fn draw_left(frame: &mut Frame, app: &TuiApp, area: Rect) {
     for s in &app.skills {
         slines.push(Line::from(vec![
             Span::styled("⚡ ", Style::default().fg(Color::Rgb(167, 139, 250))),
-            Span::styled(preview(&s.name, 24), Style::default().fg(Color::Rgb(226, 232, 240))),
+            Span::styled(
+                preview(&s.name, 24),
+                Style::default().fg(Color::Rgb(226, 232, 240)),
+            ),
         ]));
     }
     frame.render_widget(
