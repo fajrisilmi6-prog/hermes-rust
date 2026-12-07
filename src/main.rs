@@ -7,10 +7,12 @@
 //! Upgrade path: grow `sessions` into a full SQLite-backed store compatible
 //! with `~/.hermes/state.db`, then wire the OpenAI-compatible streaming loop.
 
-use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+#[path = "sessions.rs"]
+mod sessions;
 
-include!("sessions.rs");
+use sessions::{session_count, sessions_ls};
+use std::path::PathBuf;
+use std::process::ExitCode;
 
 fn hermes_home() -> PathBuf {
     if let Ok(h) = std::env::var("HERMES_HOME") {
@@ -97,6 +99,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn hermes_home_honors_env() {
