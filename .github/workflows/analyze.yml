@@ -1,0 +1,63 @@
+name: analyze
+
+# Full-rewrite migration map for Hermes Agent (NousResearch/hermes-agent).
+# Runs `rust-anything analyze` against the upstream Python/TS source and
+# publishes the unit inventory (1161 units baseline) as an artifact +
+# job summary. This is the checklist the strangler port works through.
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "Upstream hermes-agent ref/tag to analyze"
+        required: false
+        default: "main"
+  schedule:
+    - cron: "0 18 * * 0"  # weekly drift check (Sunday 18:00 UTC)
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout upstream Hermes Agent
+        uses: actions/checkout@v4
+        with:
+          repository: NousResearch/hermes-agent
+          ref: ${{ inputs.upstream_ref || 'main' }}
+          path: upstream
+
+      - name: Install rust-anything
+        shell: bash
+        run: |
+          npm install -g rust-anything
+          rust-anything --version
+
+      - name: Analyze (unit inventory / readiness / risks)
+        shell: bash
+        run: |
+          cd upstream
+          rust-anything analyze . > "$GITHUB_WORKSPACE/ANALYZE.md" 2>&1 || true
+          head -60 "$GITHUB_WORKSPACE/ANALYZE.md"
+
+      - name: Summarize to job page
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Hermes Agent → Rust migration map"
+            echo ""
+            echo "Upstream ref: \`${{ inputs.upstream_ref || 'main' }}\`"
+            echo ""
+            head -20 "$GITHUB_WORKSPACE/ANALYZE.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload analyze report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermes-analyze-report
+          path: ANALYZE.md
+          if-no-files-found: warn

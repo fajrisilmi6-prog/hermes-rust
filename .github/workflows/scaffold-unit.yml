@@ -1,0 +1,54 @@
+name: scaffold-unit
+
+# Strangler-port driver: given one upstream unit path, check out the matching
+# upstream Hermes source, run `rust-anything bridge` to scaffold the Rust
+# crate, and upload the scaffold as an artifact. Gate it with `go`/`gate`
+# once the unit has recorded cases (see README "Next spikes").
+
+on:
+  workflow_dispatch:
+    inputs:
+      unit:
+        description: "Upstream unit path (e.g. hermes_cli/kanban_db_graph.py)"
+        required: true
+      upstream_ref:
+        description: "Upstream hermes-agent ref/tag"
+        required: false
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  scaffold:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout upstream Hermes Agent
+        uses: actions/checkout@v4
+        with:
+          repository: NousResearch/hermes-agent
+          ref: ${{ inputs.upstream_ref || 'main' }}
+          path: upstream
+
+      - name: Install Rust + rust-anything
+        shell: bash
+        run: |
+          npm install -g rust-anything
+          rust-anything --version
+
+      - name: Bridge unit to Rust scaffold
+        shell: bash
+        run: |
+          cd upstream
+          rust-anything bridge . "${{ inputs.unit }}" 2>&1 | tee "$GITHUB_WORKSPACE/bridge.log" || true
+          find rust -maxdepth 3 -type f 2>/dev/null | head -40 || true
+
+      - name: Upload scaffold
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scaffold-${{ inputs.unit }}
+          path: |
+            upstream/rust
+            bridge.log
+          if-no-files-found: warn
