@@ -433,7 +433,10 @@ fn discord_payloads_and_message_parse() {
     );
     let gw: serde_json::Value =
         serde_json::from_str(r#"{"url":"wss://gateway.discord.gg","shards":1}"#).unwrap();
-    assert_eq!(discord_ws_url_from(&gw).as_deref(), Some("wss://gateway.discord.gg"));
+    assert_eq!(
+        discord_ws_url_from(&gw).as_deref(),
+        Some("wss://gateway.discord.gg")
+    );
 
     // MESSAGE_CREATE from a human in a channel.
     let ev: serde_json::Value = serde_json::from_str(

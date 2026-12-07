@@ -384,7 +384,7 @@ pub const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 
 /// URL of the gateway bot endpoint (`GET /gateway/bot` response shape:
 /// `{"url": "...", "shards": n, "session_start_limit": {...}}`).
-pub fn discord_gateway_bot_url(token: &str) -> String {
+pub fn discord_gateway_bot_url(_token: &str) -> String {
     format!("{}/gateway/bot", DISCORD_API_BASE)
 }
 
@@ -491,13 +491,12 @@ fn discord_rest(
         .timeout_global(Some(std::time::Duration::from_secs(30)))
         .build()
         .new_agent();
-    let mut req = match method {
-        "GET" => agent.get(url),
-        "POST" => agent.post(url),
+    let req = match method {
+        "GET" | "POST" => agent.request(method, url),
         other => return Err(format!("unsupported method {}", other)),
     };
-    req = req.header("authorization", format!("Bot {}", token));
-    req = req.header("user-agent", "hermes-rust/0.1.0");
+    let req = req.header("authorization", format!("Bot {}", token));
+    let req = req.header("user-agent", "hermes-rust/0.1.0");
     let resp = match body {
         Some(b) => req
             .header("content-type", "application/json")
@@ -513,7 +512,7 @@ fn discord_rest(
                 .map_err(|e| format!("discord read failed: {}", e))?;
             Ok((status, text))
         }
-        Err(ureq::Error::StatusCode(code)) => Ok((code.as_u16(), String::new())),
+        Err(ureq::Error::StatusCode(code)) => Ok((code, String::new())),
         Err(e) => Err(format!("discord request failed: {}", e)),
     }
 }
@@ -560,9 +559,8 @@ async fn discord_session(
         return Err(format!("gateway/bot HTTP {}", status));
     }
     let gw: Value = serde_json::from_str(&text).map_err(|e| format!("gateway/bot json: {}", e))?;
-    let ws_url = discord_ws_url_from(&gw).ok_or_else(|| {
-        "gateway/bot response missing wss url".to_string()
-    })?;
+    let ws_url = discord_ws_url_from(&gw)
+        .ok_or_else(|| "gateway/bot response missing wss url".to_string())?;
     let url = format!("{}?v=10&encoding=json", ws_url.trim_end_matches('/'));
 
     // 2. Connect (wss via rustls; chatty error strings sans token).
@@ -654,7 +652,10 @@ async fn discord_session(
                         {
                             bot_user_id = uid.to_string();
                         }
-                        eprintln!("discord gateway ready (session resumed={})", session_id.is_some());
+                        eprintln!(
+                            "discord gateway ready (session resumed={})",
+                            session_id.is_some()
+                        );
                     }
                     "RESUMED" => {
                         eprintln!("discord gateway resumed");
@@ -667,7 +668,9 @@ async fn discord_session(
                             let user_text = inb.text.clone();
                             let external_id = format!("{}:{}", inb.platform, inb.external_id);
                             match tokio::task::spawn_blocking(move || {
-                                let guard = agent.lock().map_err(|_| "agent mutex poisoned".to_string())?;
+                                let guard = agent
+                                    .lock()
+                                    .map_err(|_| "agent mutex poisoned".to_string())?;
                                 let mut sink = |_t: &str| {};
                                 guard.handle_external(&external_id, &user_text, &mut sink)
                             })
