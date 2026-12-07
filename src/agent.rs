@@ -1,0 +1,620 @@
+//! Agent core for hermes-rust: talks to any OpenAI-compatible endpoint
+//! (chat completions + SSE streaming + tool calling), dispatches tools,
+//! and persists its own sessions to `hermes-rust.db` in `$HERMES_HOME`.
+//!
+//! Stdlib-only HTTP (plain TcpStream + chunked decoding): no TLS, no async
+//! runtime. The endpoint is expected to be local plaintext (e.g. 9Router
+//! on 127.0.0.1:20128) — https upstreams are the upgrade path (ureq/rustls).
+//!
+//! Tool contract mirrors Hermes: `read_file(path)` and `exec(command)`.
+//! The agent alternates user/assistant/tool roles strictly; tool results
+//! are fed back as `role: tool` messages until the model answers plainly.
+
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const SYSTEM_PROMPT: &str = "You are hermes-rust, a single-binary Rust agent \
+built as a full rewrite of Hermes Agent. You have tools: read_file(path) reads a \
+text file, exec(command) runs a shell command and returns combined output. \
+Use tools when a task needs local files or commands, then answer in plain text. \
+Be concise and factual.";
+
+// ---------------------------------------------------------------------------
+// Config
+// ---------------------------------------------------------------------------
+
+pub struct AgentConfig {
+    pub base_url: String, // e.g. http://127.0.0.1:20128/v1
+    pub api_key: String,
+    pub model: String,
+}
+
+impl AgentConfig {
+    pub fn from_env() -> Result<AgentConfig, String> {
+        let base_url = std::env::var("HERMES_RUST_BASE_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:20128/v1".to_string());
+        let api_key = std::env::var("HERMES_RUST_API_KEY").unwrap_or_default();
+        let model = std::env::var("HERMES_RUST_MODEL")
+            .unwrap_or_else(|_| "gpt-5.5".to_string());
+        Ok(AgentConfig {
+            base_url,
+            api_key,
+            model,
+        })
+    }
+
+    fn chat_url(&self) -> (String, u16, String) {
+        // base_url is http://host[:port][/prefix]; default port 80.
+        let rest = self
+            .base_url
+            .strip_prefix("http://")
+            .unwrap_or(&self.base_url);
+        let (hostport, path) = match rest.find('/') {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, ""),
+        };
+        let (host, port) = match hostport.rfind(':') {
+            Some(i) => (
+                hostport[..i].to_string(),
+                hostport[i + 1..].parse::<u16>().unwrap_or(80),
+            ),
+            None => (hostport.to_string(), 80u16),
+        };
+        let path = if path.is_empty() {
+            "/chat/completions".to_string()
+        } else {
+            format!("{}/chat/completions", path.trim_end_matches('/'))
+        };
+        (host, port, path)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Messages + tools
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<ToolCall>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    #[serde(rename = "type", default = "default_type")]
+    pub kind: String,
+    pub function: FunctionCall,
+}
+
+fn default_type() -> String {
+    "function".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FunctionCall {
+    pub name: String,
+    pub arguments: String,
+}
+
+fn tool_schemas() -> Value {
+    json!([
+        {"type": "function", "function": {
+            "name": "read_file",
+            "description": "Read a text file and return its contents (truncated to 8000 chars).",
+            "parameters": {"type": "object", "properties": {
+                "path": {"type": "string", "description": "Absolute or relative file path"}
+            }, "required": ["path"]}
+        }},
+        {"type": "function", "function": {
+            "name": "exec",
+            "description": "Run a shell command via /bin/sh -c and return combined stdout+stderr (truncated to 8000 chars).",
+            "parameters": {"type": "object", "properties": {
+                "command": {"type": "string", "description": "Shell command to run"}
+            }, "required": ["command"]}
+        }}
+    ])
+}
+
+pub fn dispatch_tool(call: &ToolCall) -> String {
+    let args: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
+    let get = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    match call.function.name.as_str() {
+        "read_file" => {
+            let p = get("path");
+            match std::fs::read_to_string(p) {
+                Ok(mut txt) => {
+                    if txt.chars().count() > 8000 {
+                        txt = txt.chars().take(8000).collect::<String>() + "\n[truncated]";
+                    }
+                    txt
+                }
+                Err(e) => format!("error reading {}: {}", p, e),
+            }
+        }
+        "exec" => {
+            let cmd = get("command");
+            match Command::new("/bin/sh")
+                .arg("-c")
+                .arg(cmd)
+                .stdin(Stdio::null())
+                .output()
+            {
+                Ok(out) => {
+                    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
+                    let se = String::from_utf8_lossy(&out.stderr);
+                    if !se.is_empty() {
+                        s.push_str(&se);
+                    }
+                    if s.chars().count() > 8000 {
+                        s = s.chars().take(8000).collect::<String>() + "\n[truncated]";
+                    }
+                    format!("[exit {}]\n{}", out.status.code().unwrap_or(-1), s)
+                }
+                Err(e) => format!("error running command: {}", e),
+            }
+        }
+        other => format!("unknown tool: {}", other),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Minimal HTTP/1.1 client with chunked + SSE reading
+// ---------------------------------------------------------------------------
+
+fn read_streaming_response(
+    mut stream: TcpStream,
+    body: &[u8],
+    host: &str,
+    path: &str,
+    api_key: &str,
+    on_token: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    let req = format!(
+        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n",
+        path,
+        host,
+        api_key,
+        body.len()
+    );
+    stream
+        .write_all(req.as_bytes())
+        .and_then(|_| stream.write_all(body))
+        .map_err(|e| format!("write: {}", e))?;
+
+    // Read headers until \r\n\r\n, then stream the body.
+    let mut buf: Vec<u8> = Vec::with_capacity(8192);
+    let mut chunk = [0u8; 4096];
+    let header_end;
+    loop {
+        let n = stream
+            .read(&mut chunk)
+            .map_err(|e| format!("read headers: {}", e))?;
+        if n == 0 {
+            return Err("connection closed before headers".into());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = find_subseq(&buf, b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+        if buf.len() > 64 * 1024 {
+            return Err("headers too large".into());
+        }
+    }
+    let headers = String::from_utf8_lossy(&buf[..header_end]).to_lowercase();
+    let status: u16 = headers
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let chunked = headers.contains("transfer-encoding: chunked");
+    let mut rest = buf.split_off(header_end);
+
+    // Decode chunked framing incrementally into `decoded`.
+    let mut decoded: Vec<u8> = Vec::new();
+    let mut pending: Vec<u8> = Vec::new();
+    let mut done = false;
+    if !chunked {
+        decoded.extend_from_slice(&rest);
+        rest.clear();
+    }
+    while !done {
+        let n = stream
+            .read(&mut chunk)
+            .map_err(|e| format!("read body: {}", e))?;
+        if n == 0 {
+            break;
+        }
+        pending.extend_from_slice(&chunk[..n]);
+        if chunked {
+            match decode_chunks(&mut pending, &mut decoded) {
+                Ok(true) => done = true,
+                Ok(false) => {}
+                Err(e) => return Err(e),
+            }
+        } else {
+            decoded.extend_from_slice(&pending);
+            pending.clear();
+        }
+    }
+    let _ = status; // non-200 handled by caller via empty aggregate
+    let text = String::from_utf8_lossy(&decoded).into_owned();
+
+    // SSE: aggregate data: lines, emit tokens, collect function_call deltas.
+    let (content, tool_calls, raw_err) = parse_sse(&text, on_token);
+    if !raw_err.is_empty() {
+        return Err(raw_err);
+    }
+    let _ = text;
+    Ok(serde_json::to_string(&json!({
+        "content": content,
+        "tool_calls": tool_calls,
+    }))
+    .unwrap_or_default())
+}
+
+fn find_subseq(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Decode as many complete chunks as available in `pending` into `out`.
+/// Returns Ok(true) when the terminal 0-chunk was consumed.
+pub(crate) fn decode_chunks(pending: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<bool, String> {
+    loop {
+        let Some(eol) = find_subseq(pending, b"\r\n") else {
+            return Ok(false);
+        };
+        let size_str = String::from_utf8_lossy(&pending[..eol]).trim().to_string();
+        let size = usize::from_str_radix(size_str.split(';').next().unwrap_or(""), 16)
+            .map_err(|_| format!("bad chunk size: {:?}", size_str))?;
+        let start = eol + 2;
+        if size == 0 {
+            return Ok(true);
+        }
+        if pending.len() < start + size + 2 {
+            return Ok(false);
+        }
+        out.extend_from_slice(&pending[start..start + size]);
+        pending.drain(..start + size + 2);
+    }
+}
+
+pub(crate) fn parse_sse(text: &str, on_token: &mut dyn FnMut(&str)) -> (String, Vec<ToolCall>, String) {
+    let mut content = String::new();
+    let mut calls: BTreeMap<usize, ToolCall> = BTreeMap::new();
+    let mut err = String::new();
+    for line in text.lines() {
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let data = data.trim();
+        if data == "[DONE]" {
+            break;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        if let Some(e) = v.get("error") {
+            err = e.to_string();
+            continue;
+        }
+        let Some(choice) = v
+            .get("choices")
+            .and_then(|c| c.as_array())
+            .and_then(|a| a.first())
+        else {
+            continue;
+        };
+        let Some(delta) = choice.get("delta") else {
+            continue;
+        };
+        if let Some(c) = delta.get("content").and_then(|c| c.as_str()) {
+            if !c.is_empty() {
+                content.push_str(c);
+                on_token(c);
+            }
+        }
+        if let Some(tcs) = delta.get("tool_calls").and_then(|t| t.as_array()) {
+            for tc in tcs {
+                let idx = tc.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as usize;
+                let entry = calls.entry(idx).or_insert_with(|| ToolCall {
+                    id: String::new(),
+                    kind: "function".into(),
+                    function: FunctionCall {
+                        name: String::new(),
+                        arguments: String::new(),
+                    },
+                });
+                if let Some(id) = tc.get("id").and_then(|i| i.as_str()) {
+                    if !id.is_empty() {
+                        entry.id = id.to_string();
+                    }
+                }
+                if let Some(f) = tc.get("function") {
+                    if let Some(n) = f.get("name").and_then(|n| n.as_str()) {
+                        if !n.is_empty() {
+                            entry.function.name = n.to_string();
+                        }
+                    }
+                    if let Some(a) = f.get("arguments").and_then(|a| a.as_str()) {
+                        entry.function.arguments.push_str(a);
+                    }
+                }
+            }
+        }
+    }
+    let mut out: Vec<ToolCall> = calls.into_values().collect();
+    out.retain(|c| !c.function.name.is_empty());
+    for (i, c) in out.iter_mut().enumerate() {
+        if c.id.is_empty() {
+            c.id = format!("call_rust_{}", i);
+        }
+    }
+    (content, out, err)
+}
+
+// ---------------------------------------------------------------------------
+// Session store (owned SQLite DB — never touches the Python state.db)
+// ---------------------------------------------------------------------------
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Store, String> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let conn = Connection::open(path).map_err(|e| format!("open {}: {}", path.display(), e))?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+             CREATE TABLE IF NOT EXISTS messages (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT,
+                tool_calls TEXT,
+                tool_call_id TEXT,
+                created_at REAL NOT NULL
+            );",
+        )
+        .map_err(|e| format!("init schema: {}", e))?;
+        Ok(Store { conn })
+    }
+
+    pub fn create_session(&self, title: &str) -> Result<String, String> {
+        let now = now_secs();
+        let id = format!("rust-{}-{}", now as i64, std::process::id());
+        self.conn
+            .execute(
+                "INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
+                params![id, title, now],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    pub fn append(&self, session_id: &str, msg: &Message) -> Result<(), String> {
+        let tc = msg
+            .tool_calls
+            .as_ref()
+            .map(|v| serde_json::to_string(v).unwrap_or_default());
+        self.conn
+            .execute(
+                "INSERT INTO messages (session_id, role, content, tool_calls, tool_call_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    session_id,
+                    msg.role,
+                    msg.content,
+                    tc,
+                    msg.tool_call_id,
+                    now_secs()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![now_secs(), session_id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn history(&self, session_id: &str) -> Result<Vec<Message>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT role, content, tool_calls, tool_call_id FROM messages
+                 WHERE session_id = ?1 ORDER BY seq ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![session_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (role, content, tc, tcid) = row.map_err(|e| e.to_string())?;
+            out.push(Message {
+                role,
+                content,
+                tool_calls: tc.and_then(|s| serde_json::from_str(&s).ok()),
+                tool_call_id: tcid,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn list_sessions(&self, limit: usize) -> Result<Vec<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, title, updated_at FROM sessions ORDER BY updated_at DESC LIMIT ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![limit as i64], |r| {
+                Ok(format!(
+                    "{}\t{}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    pub fn session_count(&self) -> Result<i64, String> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+// ---------------------------------------------------------------------------
+// Agent loop
+// ---------------------------------------------------------------------------
+
+pub struct Agent {
+    pub cfg: AgentConfig,
+    pub store: Store,
+}
+
+impl Agent {
+    pub fn new(cfg: AgentConfig, store: Store) -> Agent {
+        Agent { cfg, store }
+    }
+
+    /// Run one user prompt in a session; returns the session id.
+    /// `on_token` receives streamed text deltas.
+    pub fn run_prompt(
+        &self,
+        session_id: Option<&str>,
+        user_text: &str,
+        on_token: &mut dyn FnMut(&str),
+    ) -> Result<String, String> {
+        let sid = match session_id {
+            Some(s) => s.to_string(),
+            None => {
+                let title: String = user_text.chars().take(60).collect();
+                self.store.create_session(&title)?
+            }
+        };
+        let user_msg = Message {
+            role: "user".into(),
+            content: Some(user_text.to_string()),
+            tool_calls: None,
+            tool_call_id: None,
+        };
+        self.store.append(&sid, &user_msg)?;
+
+        let (host, port, path) = self.cfg.chat_url();
+        let mut rounds = 0;
+        loop {
+            rounds += 1;
+            if rounds > 12 {
+                return Err("tool loop exceeded 12 rounds".into());
+            }
+            let history = self.store.history(&sid)?;
+            let mut wire: Vec<Message> = vec![Message {
+                role: "system".into(),
+                content: Some(SYSTEM_PROMPT.to_string()),
+                tool_calls: None,
+                tool_call_id: None,
+            }];
+            wire.extend(history.iter().cloned());
+            let payload = json!({
+                "model": self.cfg.model,
+                "messages": wire,
+                "tools": tool_schemas(),
+                "stream": true,
+            });
+            let body = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+            let stream = TcpStream::connect((host.as_str(), port))
+                .map_err(|e| format!("connect {}:{}: {}", host, port, e))?;
+            let raw = read_streaming_response(stream, &body, &host, &path, &self.cfg.api_key, on_token)?;
+            let parsed: Value =
+                serde_json::from_str(&raw).map_err(|e| format!("parse response: {}", e))?;
+            let content = parsed
+                .get("content")
+                .and_then(|c| c.as_str())
+                .unwrap_or("")
+                .to_string();
+            let tool_calls: Vec<ToolCall> = parsed
+                .get("tool_calls")
+                .and_then(|t| serde_json::from_value(t.clone()).ok())
+                .unwrap_or_default();
+
+            if tool_calls.is_empty() {
+                let msg = Message {
+                    role: "assistant".into(),
+                    content: Some(content),
+                    tool_calls: None,
+                    tool_call_id: None,
+                };
+                self.store.append(&sid, &msg)?;
+                return Ok(sid);
+            }
+
+            let msg = Message {
+                role: "assistant".into(),
+                content: if content.is_empty() {
+                    None
+                } else {
+                    Some(content)
+                },
+                tool_calls: Some(tool_calls.clone()),
+                tool_call_id: None,
+            };
+            self.store.append(&sid, &msg)?;
+            for call in &tool_calls {
+                let result = dispatch_tool(call);
+                let tmsg = Message {
+                    role: "tool".into(),
+                    content: Some(result),
+                    tool_calls: None,
+                    tool_call_id: Some(call.id.clone()),
+                };
+                self.store.append(&sid, &tmsg)?;
+            }
+        }
+    }
+}

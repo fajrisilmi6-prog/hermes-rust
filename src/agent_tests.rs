@@ -1,0 +1,154 @@
+//! Self-checks for the agent core (`src/agent.rs`), wired into `cargo test`.
+//!
+//! A fake OpenAI-compatible upstream is served from a `TcpListener` so the
+//! full loop — streaming SSE parse, tool dispatch, persistence — is
+//! exercised end to end without a real provider.
+
+use crate::agent::*;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
+#[test]
+fn parse_sse_collects_content_and_tools() {
+    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n\
+               data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n\
+               data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"/etc/hostname\\\"}\"}}]}}]}\n\n\
+               data: [DONE]\n\n";
+    let mut streamed = String::new();
+    let (content, calls, err) = parse_sse(sse, &mut |t| streamed.push_str(t));
+    assert!(err.is_empty(), "err: {}", err);
+    assert_eq!(content, "Hello");
+    assert_eq!(streamed, "Hello");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].function.name, "read_file");
+    assert_eq!(calls[0].id, "call_1");
+    assert!(calls[0].function.arguments.contains("/etc/hostname"));
+}
+
+#[test]
+fn decode_chunks_handles_split_frames() {
+    let mut pending: Vec<u8> = b"5\r\nhello".to_vec();
+    let mut out: Vec<u8> = Vec::new();
+    assert!(!decode_chunks(&mut pending, &mut out).unwrap());
+    assert!(out.is_empty());
+    pending.extend_from_slice(b"\r\n0\r\n\r\n");
+    assert!(decode_chunks(&mut pending, &mut out).unwrap());
+    assert_eq!(String::from_utf8_lossy(&out), "hello");
+}
+
+#[test]
+fn dispatch_read_file_and_exec() {
+        let dir = std::env::temp_dir().join(format!("hrust-dispatch-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("probe.txt");
+        std::fs::write(&p, "rust-agent-probe").unwrap();
+        let call = ToolCall {
+            id: "c1".into(),
+            kind: "function".into(),
+            function: FunctionCall {
+                name: "read_file".into(),
+                arguments: format!("{{\"path\":\"{}\"}}", p.display()),
+            },
+        };
+        assert!(dispatch_tool(&call).contains("rust-agent-probe"));
+
+        let exec_call = ToolCall {
+            id: "c2".into(),
+            kind: "function".into(),
+            function: FunctionCall {
+                name: "exec".into(),
+                arguments: "{\"command\":\"echo rust-exec-ok\"}".into(),
+            },
+        };
+        let out = dispatch_tool(&exec_call);
+        assert!(out.contains("rust-exec-ok"), "got: {}", out);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn store_roundtrip_persists_messages() {
+        let dir = std::env::temp_dir().join(format!("hrust-store-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let store = Store::open(&dir.join("t.db")).unwrap();
+        let sid = store.create_session("probe title").unwrap();
+        store
+            .append(
+                &sid,
+                &Message {
+                    role: "user".into(),
+                    content: Some("hello rust".into()),
+                    tool_calls: None,
+                    tool_call_id: None,
+                },
+            )
+            .unwrap();
+        store
+            .append(
+                &sid,
+                &Message {
+                    role: "assistant".into(),
+                    content: Some("hi from rust".into()),
+                    tool_calls: None,
+                    tool_call_id: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(store.session_count().unwrap(), 1);
+        let hist = store.history(&sid).unwrap();
+        assert_eq!(hist.len(), 2);
+        assert_eq!(hist[0].content.as_deref(), Some("hello rust"));
+        assert_eq!(hist[1].content.as_deref(), Some("hi from rust"));
+        assert_eq!(store.list_sessions(5).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+/// Fake OpenAI-compatible upstream: first request returns a tool_call
+/// SSE stream, second request returns the final answer. Drives the
+/// real Agent loop end to end over TCP.
+#[test]
+fn fake_upstream_loop() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let body1 = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"/etc/hostname\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n";
+        let body2 = "data: {\"choices\":[{\"delta\":{\"content\":\"hostname read ok\"}}]}\n\ndata: [DONE]\n\n";
+        for (i, body) in [body1, body2].iter().enumerate() {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = vec![0u8; 65536];
+            let n = s.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            assert!(req.contains("POST /v1/chat/completions"), "req {}: {}", i, req);
+            assert!(req.contains("\"stream\":true"), "req {}: {}", i, req);
+            if i == 1 {
+                assert!(req.contains("\"role\":\"tool\""), "second req must carry tool result: {}", req);
+            }
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+                body.len(),
+                body
+            );
+            s.write_all(resp.as_bytes()).unwrap();
+        }
+    });
+
+    let dir = std::env::temp_dir().join(format!("hrust-loop-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let cfg = AgentConfig {
+        base_url: format!("http://127.0.0.1:{}/v1", port),
+        api_key: "test-key".into(),
+        model: "fake-model".into(),
+    };
+    let store = Store::open(&dir.join("loop.db")).unwrap();
+    let agent = Agent::new(cfg, store);
+    let mut streamed = String::new();
+    let sid = agent
+        .run_prompt(None, "read /etc/hostname please", &mut |t| streamed.push_str(t))
+        .unwrap();
+    handle.join().unwrap();
+    assert!(streamed.contains("hostname read ok"), "streamed: {}", streamed);
+    let hist = agent.store.history(&sid).unwrap();
+    let roles: Vec<&str> = hist.iter().map(|m| m.role.as_str()).collect();
+    assert_eq!(roles, vec!["user", "assistant", "tool", "assistant"]);
+    assert!(hist[3].content.as_deref() == Some("hostname read ok"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1,16 +1,22 @@
-//! hermes-rust v0 skeleton.
+//! hermes-rust: full-Rust rewrite of Hermes Agent (agent core).
 //!
-//! Ponytail: this is the build-farm spike — CLI skeleton + doctor + read-only
-//! session listing against the Python Hermes `state.db`. Real porting
-//! (agent loop, LLM transports, tools, gateway platforms) lands one unit at
-//! a time behind the `rust-anything analyze` migration plan.
-//! Upgrade path: grow `sessions` into a full SQLite-backed store compatible
-//! with `~/.hermes/state.db`, then wire the OpenAI-compatible streaming loop.
+//! `chat` runs the real loop (OpenAI-compatible streaming + tool calling)
+//! against a local endpoint (default 9Router on 127.0.0.1:20128) and
+//! persists sessions to its own `hermes-rust.db`. `sessions ls` reads the
+//! Python Hermes `state.db` read-only; `sessions rust ls|show` reads the
+//! Rust store. Remaining ports (gateway platforms, TUI, desktop) follow
+//! the `rust-anything analyze` unit plan; see README.md.
 
+#[path = "agent.rs"]
+mod agent;
+#[cfg(test)]
+mod agent_tests;
 #[path = "sessions.rs"]
 mod sessions;
 
+use agent::{Agent, AgentConfig, Store};
 use sessions::{session_count, sessions_ls};
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -41,7 +47,19 @@ fn cmd_doctor() -> ExitCode {
         }
     }
     println!("ok");
+    match rust_store().and_then(|s| s.session_count()) {
+        Ok(n) => println!("hermes-rust.db: {} session(s) (Rust store)", n),
+        Err(e) => println!("hermes-rust.db: not initialized ({})", e),
+    }
     ExitCode::SUCCESS
+}
+
+fn rust_db_path() -> PathBuf {
+    hermes_home().join("hermes-rust.db")
+}
+
+fn rust_store() -> Result<Store, String> {
+    Store::open(&rust_db_path())
 }
 
 fn cmd_sessions_ls(limit: usize) -> ExitCode {
@@ -60,11 +78,71 @@ fn cmd_sessions_ls(limit: usize) -> ExitCode {
     }
 }
 
+fn cmd_sessions_rust_ls(limit: usize) -> ExitCode {
+    match rust_store().and_then(|s| s.list_sessions(limit)) {
+        Ok(rows) => {
+            for r in rows {
+                println!("{}", r);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("sessions rust ls: {}", e);
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn cmd_sessions_rust_show(id: &str) -> ExitCode {
+    match rust_store().and_then(|s| s.history(id)) {
+        Ok(msgs) => {
+            for m in msgs {
+                match (&m.role[..], &m.content) {
+                    (_, Some(c)) => println!("[{}] {}", m.role, c),
+                    _ => println!("[{}]", m.role),
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("sessions rust show: {}", e);
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn cmd_chat(prompt: &str) -> ExitCode {
-    // Ponytail: stub echo. The real loop (provider transports + streaming)
-    // is the next spike; see README.md "Next spikes".
-    println!("hermes-rust chat (v0 stub): {}", prompt);
-    ExitCode::SUCCESS
+    let cfg = match AgentConfig::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("config: {}", e);
+            return ExitCode::from(2);
+        }
+    };
+    let store = match rust_store() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("store: {}", e);
+            return ExitCode::from(2);
+        }
+    };
+    let agent = Agent::new(cfg, store);
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    let mut on_token = |t: &str| {
+        let _ = handle.write_all(t.as_bytes());
+        let _ = handle.flush();
+    };
+    match agent.run_prompt(None, prompt, &mut on_token) {
+        Ok(sid) => {
+            let _ = handle.write_all(format!("\n[session {}]\n", sid).as_bytes());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("\nagent error: {}", e);
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -72,9 +150,27 @@ fn main() -> ExitCode {
     match args.first().map(|s| s.as_str()) {
         Some("doctor") | None => cmd_doctor(),
         Some("sessions") => {
-            // `sessions ls [N]`
-            let limit: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(10);
-            cmd_sessions_ls(limit)
+            // `sessions ls [N]` (Python store) | `sessions rust ls|show <id>`
+            match args.get(1).map(|s| s.as_str()) {
+                Some("rust") => match args.get(2).map(|s| s.as_str()) {
+                    Some("show") => match args.get(3) {
+                        Some(id) => cmd_sessions_rust_show(id),
+                        None => {
+                            eprintln!("usage: hermes-rust sessions rust show <id>");
+                            ExitCode::from(2)
+                        }
+                    },
+                    _ => {
+                        let limit: usize =
+                            args.get(3).and_then(|s| s.parse().ok()).unwrap_or(10);
+                        cmd_sessions_rust_ls(limit)
+                    }
+                },
+                _ => {
+                    let limit: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(10);
+                    cmd_sessions_ls(limit)
+                }
+            }
         }
         Some("chat") => {
             let prompt = args[1..].join(" ");
@@ -90,7 +186,9 @@ fn main() -> ExitCode {
         }
         Some(other) => {
             eprintln!("unknown command: {}", other);
-            eprintln!("usage: hermes-rust [doctor|sessions ls [N]|chat <prompt>]");
+            eprintln!(
+                "usage: hermes-rust [doctor|sessions [rust ]ls [N]|sessions rust show <id>|chat <prompt>]"
+            );
             ExitCode::from(2)
         }
     }
