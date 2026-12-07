@@ -20,6 +20,34 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Read the always-on context files (SOUL.md, memories/MEMORY.md,
+/// memories/USER.md) from the Hermes home. Each file is capped at
+/// 8000 characters, mirroring the read_file tool truncation. Files
+/// that do not exist are skipped silently.
+pub fn load_context_files(home: &std::path::Path) -> String {
+    let mut out = String::new();
+    let candidates = [
+        home.join("SOUL.md"),
+        home.join("memories").join("MEMORY.md"),
+        home.join("memories").join("USER.md"),
+    ];
+    for path in &candidates {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let label = path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let body: String = if text.chars().count() > 8000 {
+                text.chars().take(8000).collect::<String>() + "\n[truncated]"
+            } else {
+                text
+            };
+            out.push_str(&format!("\n\n===== {} =====\n{}", label, body.trim()));
+        }
+    }
+    out
+}
+
 pub const SYSTEM_PROMPT: &str = "You are hermes-rust, a single-binary Rust agent \
 built as a full rewrite of Hermes Agent. You have tools: read_file(path) reads a \
 text file, exec(command) runs a shell command and returns combined output. \
@@ -862,6 +890,9 @@ pub struct Agent {
     pub skills_root: std::path::PathBuf,
     /// Compact index rendered into the system prompt.
     pub skills_index: Vec<crate::skills::SkillInfo>,
+    /// Always-on context (SOUL + MEMORY + USER) rendered into the
+    /// system prompt ahead of the skills index.
+    pub context_text: String,
 }
 
 fn now_secs() -> f64 {
@@ -872,6 +903,8 @@ fn now_secs() -> f64 {
 }
 
 impl Agent {
+    /// Agent without skills (tests).
+    #[allow(dead_code)]
     pub fn new(cfg: AgentConfig, store: Store) -> Agent {
         Agent::with_skills_root(cfg, store, String::new())
     }
@@ -890,6 +923,7 @@ impl Agent {
             store,
             skills_root: root,
             skills_index,
+            context_text: String::new(),
         }
     }
 
@@ -925,8 +959,9 @@ impl Agent {
             }
             let history = self.store.history(&sid)?;
             let system_prompt = format!(
-                "{}{}",
+                "{}{}{}",
                 SYSTEM_PROMPT,
+                self.context_text,
                 crate::skills::skills_index_text(&self.skills_index)
             );
             let mut wire: Vec<Message> = vec![Message {

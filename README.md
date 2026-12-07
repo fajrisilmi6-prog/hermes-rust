@@ -53,6 +53,10 @@ live Python Hermes database during the strangler-port phase.
    - `hermes-rust skills [show <name>]` — list/load skills from
      `~/.hermes/skills` (frontmatter index; the agent also gets the
      index in its system prompt and a `load_skill` tool).
+   - Always-on context: `SOUL.md` + `memories/MEMORY.md` +
+     `memories/USER.md` are loaded from the Hermes home at startup
+     and injected into the system prompt (same files the Python
+     gateway uses; 8000-char cap each).
 4. Strangler units from the analyze plan (618 Ready candidates) via
    `rust-anything record/diff/gate`, built only in Actions.
 

@@ -70,10 +70,14 @@ fn skills_root() -> PathBuf {
     hermes_home().join("skills")
 }
 
-/// Agent with the skills index loaded from `~/.hermes/skills`.
+/// Agent with the skills index loaded from `~/.hermes/skills` and the
+/// always-on context files (SOUL/MEMORY/USER) loaded from hermes home.
 fn agent_with_skills(cfg: AgentConfig, store: Store) -> Agent {
     let root = skills_root();
-    Agent::with_skills_root(cfg, store, root.to_string_lossy().into_owned())
+    let home = hermes_home();
+    let mut agent = Agent::with_skills_root(cfg, store, root.to_string_lossy().into_owned());
+    agent.context_text = crate::agent::load_context_files(&home);
+    agent
 }
 
 fn cmd_skills(args: &[String]) -> ExitCode {

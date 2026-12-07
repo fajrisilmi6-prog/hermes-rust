@@ -633,3 +633,23 @@ fn skills_scan_parse_and_load() {
     assert!(load_skill_body(&base, "nope").is_err());
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn context_files_load_soul_memory_user() {
+    let base = std::path::PathBuf::from(format!("/tmp/hr-ctx-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("memories")).unwrap();
+    std::fs::write(base.join("SOUL.md"), "# Soul persona\n").unwrap();
+    std::fs::write(base.join("memories").join("MEMORY.md"), "secret fact\n").unwrap();
+    std::fs::write(base.join("memories").join("USER.md"), "user is fajri\n").unwrap();
+    let ctx = crate::agent::load_context_files(&base);
+    assert!(ctx.contains("===== SOUL.md ====="), "{}", ctx);
+    assert!(ctx.contains("===== MEMORY.md ====="), "{}", ctx);
+    assert!(ctx.contains("===== USER.md ====="), "{}", ctx);
+    assert!(ctx.contains("user is fajri"), "{}", ctx);
+    // Missing home -> empty, no panic.
+    let none = std::path::PathBuf::from("/tmp/hr-ctx-missing-xyz");
+    let _ = std::fs::remove_dir_all(&none);
+    assert_eq!(crate::agent::load_context_files(&none), "");
+    let _ = std::fs::remove_dir_all(&base);
+}
