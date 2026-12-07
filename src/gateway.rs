@@ -566,21 +566,34 @@ async fn discord_session(
     let gw: Value = serde_json::from_str(&text).map_err(|e| format!("gateway/bot json: {}", e))?;
     let ws_url = discord_ws_url_from(&gw)
         .ok_or_else(|| "gateway/bot response missing wss url".to_string())?;
-    let url = format!("{}?v=10&encoding=json", ws_url.trim_end_matches('/'));
+    let base = ws_url.trim_end_matches('/');
+    let q = if base.contains('?') { '&' } else { '?' };
+    let url = format!("{}{}v=10&encoding=json", base, q);
 
     // 2. Connect (wss via rustls; chatty error strings sans token).
     let (mut ws, _resp) = tokio_tungstenite::connect_async(&url)
         .await
         .map_err(|e| format!("discord ws connect failed: {}", e))?;
 
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Message>(32);
+    let (writer, reader) = ws.split();
+    let writer_task = tokio::spawn(async move {
+        let mut writer = writer;
+        while let Some(m) = rx.recv().await {
+            if writer.send(m).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut ws = reader;
     let mut seq: Option<i64> = None;
     let mut session_id: Option<String> = None;
     let mut bot_user_id = String::new();
     let mut heartbeat_interval: Option<u64> = None;
     let mut last_heartbeat_ack = std::time::Instant::now();
     let mut heartbeat_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut hello_seen = false;
 
-    // Spawn the heartbeat sender once HELLO gives us the interval.
     loop {
         let item = ws.next().await;
         let Some(item) = item else {
@@ -590,7 +603,7 @@ async fn discord_session(
         let text = match msg {
             Message::Text(t) => t.to_string(),
             Message::Ping(p) => {
-                let _ = ws.send(Message::Pong(p)).await;
+                let _ = tx.send(Message::Pong(p)).await;
                 continue;
             }
             Message::Close(f) => {
@@ -616,24 +629,35 @@ async fn discord_session(
                     .unwrap_or(41_250);
                 heartbeat_interval = Some(interval);
                 last_heartbeat_ack = std::time::Instant::now();
-                let seq_now = seq;
-                let tx = {
-                    // Clone a sender handle via split below; here we
-                    // send heartbeats inline using a spawned task that
-                    // owns a cloned writer through a channel is overkill
-                    // for spike 1 — instead heartbeat from the read loop
-                    // timer (see below). Keep interval for the timer.
-                    let _ = seq_now;
-                    interval
-                };
-                let _ = tx;
+                if !hello_seen {
+                    hello_seen = true;
+                    let tx_hb = tx.clone();
+                    let seq_hb = std::sync::Arc::new(std::sync::Mutex::new(seq));
+                    heartbeat_task = Some(tokio::spawn(async move {
+                        let mut ticker =
+                            tokio::time::interval(std::time::Duration::from_millis(interval));
+                        ticker.tick().await;
+                        loop {
+                            ticker.tick().await;
+                            let s = *seq_hb.lock().unwrap_or_else(|p| p.into_inner());
+                            let payload = discord_heartbeat_payload(s);
+                            if tx_hb
+                                .send(Message::Text(payload.to_string().into()))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }));
+                }
                 let payload = match &session_id {
                     Some(sid) => discord_resume_payload(token, sid, seq),
                     None => discord_identify_payload(token),
                 };
-                ws.send(Message::Text(payload.to_string().into()))
+                tx.send(Message::Text(payload.to_string().into()))
                     .await
-                    .map_err(|e| format!("discord ws send identify: {}", e))?;
+                    .map_err(|_| "discord ws send identify failed".to_string())?;
             }
             11 => {
                 last_heartbeat_ack = std::time::Instant::now();
@@ -714,29 +738,25 @@ async fn discord_session(
                 session_id = None;
                 seq = None;
                 let payload = discord_identify_payload(token);
-                ws.send(Message::Text(payload.to_string().into()))
+                tx.send(Message::Text(payload.to_string().into()))
                     .await
-                    .map_err(|e| format!("discord ws send identify: {}", e))?;
+                    .map_err(|_| "discord ws send identify failed".to_string())?;
             }
             _ => {}
         }
 
-        // Heartbeat check: if the interval has elapsed since the last
-        // ACK (or since HELLO), send one heartbeat from here.
+        // Keep the heartbeat task's seq snapshot current, and watch
+        // for a dead connection: if no ACK arrived within ~2 intervals
+        // after HELLO, drop the session so we reconnect.
         if let Some(iv) = heartbeat_interval {
-            let due = std::time::Duration::from_millis(iv);
+            let due = std::time::Duration::from_millis(iv.saturating_mul(2));
             if last_heartbeat_ack.elapsed() >= due {
-                let payload = discord_heartbeat_payload(seq);
-                if ws
-                    .send(Message::Text(payload.to_string().into()))
-                    .await
-                    .is_err()
-                {
-                    return Err("discord ws send heartbeat failed".to_string());
+                writer_task.abort();
+                if let Some(h) = heartbeat_task.take() {
+                    h.abort();
                 }
-                last_heartbeat_ack = std::time::Instant::now();
+                return Err("discord heartbeat ack timeout".to_string());
             }
         }
-        let _ = heartbeat_task.take();
     }
 }
