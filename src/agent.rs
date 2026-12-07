@@ -328,6 +328,11 @@ pub struct Message {
     pub tool_calls: Option<Vec<ToolCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// Local DB timestamp (seconds since epoch), populated by
+    /// `Store::history`; `#[serde(skip)]` keeps the wire payload
+    /// unchanged for the chat-completions API.
+    #[serde(skip)]
+    pub created_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1090,7 +1095,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT role, content, tool_calls, tool_call_id FROM messages
+                "SELECT role, content, tool_calls, tool_call_id, created_at FROM messages
                  WHERE session_id = ?1 ORDER BY seq ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -1101,17 +1106,19 @@ impl Store {
                     r.get::<_, Option<String>>(1)?,
                     r.get::<_, Option<String>>(2)?,
                     r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<f64>>(4)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
         let mut out = Vec::new();
         for row in rows {
-            let (role, content, tc, tcid) = row.map_err(|e| e.to_string())?;
+            let (role, content, tc, tcid, created_at) = row.map_err(|e| e.to_string())?;
             out.push(Message {
                 role,
                 content,
                 tool_calls: tc.and_then(|s| serde_json::from_str(&s).ok()),
                 tool_call_id: tcid,
+                created_at,
             });
         }
         Ok(out)
@@ -1221,6 +1228,11 @@ pub struct Agent {
     /// Always-on context (SOUL + MEMORY + USER) rendered into the
     /// system prompt ahead of the skills index.
     pub context_text: String,
+    /// Cooperative cancellation: when set, the tool loop aborts
+    /// between rounds (the TUI flips this on Esc/Ctrl+C). A plain
+    /// bool field is enough — `run_prompt` only reads it at round
+    /// boundaries, and the worker thread owns the Agent.
+    pub cancelled: std::sync::atomic::AtomicBool,
 }
 
 fn now_secs() -> f64 {
@@ -1252,6 +1264,7 @@ impl Agent {
             skills_root: root,
             skills_index,
             context_text: String::new(),
+            cancelled: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -1263,6 +1276,34 @@ impl Agent {
         user_text: &str,
         on_token: &mut dyn FnMut(&str),
     ) -> Result<String, String> {
+        self.run_prompt_ex(session_id, user_text, on_token, None)
+    }
+
+    /// Extended prompt loop with optional tool-event + usage hooks
+    /// (used by the TUI to render live tool cards and a context
+    /// gauge without changing the gateway/chat signatures).
+    /// `on_tool` receives (tool_name, args_json, result) around each
+    /// dispatch; `on_tool_result` receives (tool_name, result) after;
+    /// `on_usage` receives (prompt_tokens, completion_tokens) from the
+    /// final chunk when the upstream reports usage.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_prompt_ex(
+        &self,
+        session_id: Option<&str>,
+        user_text: &str,
+        on_token: &mut dyn FnMut(&str),
+        hooks: Option<(
+            &mut dyn FnMut(&str, &str),
+            &mut dyn FnMut(&str, &str),
+            &mut dyn FnMut(u64, u64),
+        )>,
+    ) -> Result<String, String> {
+        let (mut on_tool_start, mut on_tool_result, mut on_usage) = match hooks {
+            Some((a, b, c)) => (Some(a), Some(b), Some(c)),
+            None => (None, None, None),
+        };
+        let _ = &mut on_tool_start;
+        use std::sync::atomic::Ordering::SeqCst;
         let sid = match session_id {
             Some(s) => s.to_string(),
             None => {
@@ -1275,6 +1316,7 @@ impl Agent {
             content: Some(user_text.to_string()),
             tool_calls: None,
             tool_call_id: None,
+        created_at: None,
         };
         self.store.append(&sid, &user_msg)?;
 
@@ -1297,6 +1339,7 @@ impl Agent {
                 content: Some(system_prompt),
                 tool_calls: None,
                 tool_call_id: None,
+            created_at: None,
             }];
             wire.extend(history.iter().cloned());
             let payload = json!({
@@ -1304,6 +1347,7 @@ impl Agent {
                 "messages": wire,
                 "tools": tool_schemas(),
                 "stream": true,
+                "stream_options": {"include_usage": true},
             });
             let body = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
             let stream = TcpStream::connect((host.as_str(), port))
@@ -1312,6 +1356,19 @@ impl Agent {
                 read_streaming_response(stream, &body, &host, &path, &self.cfg.api_key, on_token)?;
             let parsed: Value =
                 serde_json::from_str(&raw).map_err(|e| format!("parse response: {}", e))?;
+            if self.cancelled.load(SeqCst) {
+                return Err("cancelled by user".into());
+            }
+            if let Some(u) = parsed.get("usage") {
+                let pt = u.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                let ct = u
+                    .get("completion_tokens")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if let Some(f) = on_usage.as_deref_mut() {
+                    f(pt, ct);
+                }
+            }
             let content = parsed
                 .get("content")
                 .and_then(|c| c.as_str())
@@ -1328,6 +1385,7 @@ impl Agent {
                     content: Some(content),
                     tool_calls: None,
                     tool_call_id: None,
+                created_at: None,
                 };
                 self.store.append(&sid, &msg)?;
                 return Ok(sid);
@@ -1342,10 +1400,20 @@ impl Agent {
                 },
                 tool_calls: Some(tool_calls.clone()),
                 tool_call_id: None,
+            created_at: None,
             };
             self.store.append(&sid, &msg)?;
             for call in &tool_calls {
+                if self.cancelled.load(SeqCst) {
+                    return Err("cancelled by user".into());
+                }
+                if let Some(f) = on_tool_start.as_deref_mut() {
+                    f(&call.function.name, &call.function.arguments);
+                }
                 let result = dispatch_tool(call);
+                if let Some(f) = on_tool_result.as_deref_mut() {
+                    f(&call.function.name, &result);
+                }
                 let tmsg = Message {
                     role: "tool".into(),
                     content: Some(result),

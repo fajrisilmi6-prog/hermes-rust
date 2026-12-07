@@ -79,6 +79,7 @@ fn store_roundtrip_persists_messages() {
                 content: Some("hello rust".into()),
                 tool_calls: None,
                 tool_call_id: None,
+                created_at: None,
             },
         )
         .unwrap();
@@ -90,6 +91,7 @@ fn store_roundtrip_persists_messages() {
                 content: Some("hi from rust".into()),
                 tool_calls: None,
                 tool_call_id: None,
+                created_at: None,
             },
         )
         .unwrap();

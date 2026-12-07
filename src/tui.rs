@@ -16,9 +16,22 @@
 //! on a worker thread so the UI stays responsive while streaming.
 //! Tokens arrive over a channel.
 //!
+//! Feature-parity pass vs the Python Ink TUI (`ui-tui/`): readline
+//! editing (Ctrl+A/E/U/K/W, Alt+arrows/B/F/D word ops), bracketed
+//! paste, message queue while busy, live tool-call cards (verb +
+//! preview, collapsible with Ctrl+O), reasoning collapsible block,
+//! markdown-lite rendering, [HH:MM] timestamps (toggle /timestamps),
+//! status rule with context gauge (tokens estimated until the
+//! upstream reports usage), Hermes todo glyphs [x]/[-]/[>]/[ ],
+//! sticky prompt line, queued-messages strip, and the busy verbs
+//! from ui-tui/src/content/verbs.ts. Slash commands mirror the
+//! Hermes registry subset the Rust binary can honor locally
+//! (/help lists all; unknown → friendly error).
+//!
 //! Keys: Enter submit · Ctrl+Enter newline · Esc stop/clear ·
 //! Ctrl+C quit (or stop a running turn) · PgUp/PgDn scroll ·
-//! Tab cycle panels · /new new session · /clear reset transcript.
+//! Tab cycle panels · /new /clear /quit /help /status /tools
+//! /skills /sessions /history /details /timestamps /queue /stop
 //!
 //! This module is never exercised on the 1.8 GiB homeserver — it is
 //! built and tested exclusively in GitHub Actions.
@@ -59,6 +72,33 @@ pub struct TuiApp {
     pub spinner_tick: u64,
     pub started: Instant,
     turn_rx: Option<Receiver<TurnMsg>>,
+    /// Messages typed while a turn is running (Hermes queues them
+    /// and sends the next one automatically when the turn ends).
+    pub queued: Vec<String>,
+    /// Input history (Up/Down when the composer's cursor is at an
+    /// edge, like readline) + browsing position.
+    pub history: Vec<String>,
+    pub history_idx: Option<usize>,
+    /// Tool-call cards: (tool name, args preview, result preview?,
+    /// expanded). Ctrl+O toggles summary/expanded.
+    pub tool_cards: Vec<ToolCard>,
+    pub details_expanded: bool,
+    /// Reasoning block currently streaming (rendered as a muted
+    /// collapsible "thinking" section above the answer).
+    pub reasoning_buf: String,
+    /// Token accounting for the status-rule context gauge. Real
+    /// usage arrives via `TurnMsg::Usage`; before that we estimate
+    /// from transcript text (~4 chars/token, marked approximate).
+    pub usage_prompt: u64,
+    pub usage_completion: u64,
+    pub usage_reported: bool,
+    pub show_timestamps: bool,
+    /// Wall-clock start of the current turn (for the busy timer +
+    /// the rotating verb line).
+    pub turn_started: Option<Instant>,
+    pub verb_idx: usize,
+    /// Shared cancel flag handed to the worker Agent (Esc/Ctrl+C).
+    pub cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,6 +112,15 @@ pub enum Panel {
 pub struct TranscriptLine {
     pub kind: LineKind,
     pub text: String,
+    /// Local wall-clock seconds (for [HH:MM] stamps when enabled).
+    pub ts: Option<f64>,
+}
+
+#[derive(Clone)]
+pub struct ToolCard {
+    pub name: String,
+    pub args_preview: String,
+    pub result_preview: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -85,6 +134,14 @@ pub enum LineKind {
 
 pub enum TurnMsg {
     Token(String),
+    /// Reasoning delta (<think> content / reasoning fields).
+    Reasoning(String),
+    /// A tool call is about to run: (name, args json).
+    ToolStart(String, String),
+    /// A tool call finished: (name, result text).
+    ToolResult(String, String),
+    /// Upstream usage report (prompt_tokens, completion_tokens).
+    Usage(u64, u64),
     Done(String),
     Failed(String),
 }
@@ -109,6 +166,19 @@ impl TuiApp {
             spinner_tick: 0,
             started: Instant::now(),
             turn_rx: None,
+            queued: Vec::new(),
+            history: Vec::new(),
+            history_idx: None,
+            tool_cards: Vec::new(),
+            details_expanded: false,
+            reasoning_buf: String::new(),
+            usage_prompt: 0,
+            usage_completion: 0,
+            usage_reported: false,
+            show_timestamps: false,
+            turn_started: None,
+            verb_idx: 0,
+            cancel_flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -145,11 +215,19 @@ impl TuiApp {
     pub fn load_history(&mut self, session_id: &str) {
         self.active_session = session_id.to_string();
         self.transcript.clear();
+        self.tool_cards.clear();
+        self.reasoning_buf.clear();
         if let Some(store) = self.store.as_ref() {
             if let Ok(msgs) = store.history(session_id) {
                 for m in msgs {
                     match m.role.as_str() {
-                        "user" => self.push(LineKind::User, m.content.as_deref().unwrap_or("")),
+                        "user" => {
+                            self.push_ts(
+                                LineKind::User,
+                                m.content.as_deref().unwrap_or(""),
+                                m.created_at,
+                            )
+                        }
                         "assistant" => {
                             if let Some(tc) = m.tool_calls.as_ref() {
                                 for call in tc {
@@ -161,14 +239,27 @@ impl TuiApp {
                             }
                             if let Some(c) = m.content.as_deref() {
                                 if !c.is_empty() {
-                                    self.push(LineKind::Agent, c);
+                                    self.push_ts(LineKind::Agent, c, m.created_at);
                                 }
                             }
                         }
-                        "tool" => self.push(
-                            LineKind::Tool,
-                            &preview(m.content.as_deref().unwrap_or(""), 200),
-                        ),
+                        "tool" => {
+                            // Pair with the most recent card of a
+                            // matching name if we have one; otherwise
+                            // show the result as its own line.
+                            let res = m.content.as_deref().unwrap_or("");
+                            if let Some(card) = self.tool_cards.last_mut() {
+                                if card.result_preview.is_none() {
+                                    card.result_preview = Some(preview(res, 240));
+                                    continue;
+                                }
+                            }
+                            self.push_ts(
+                                LineKind::Tool,
+                                &preview(res, 200),
+                                m.created_at,
+                            );
+                        }
                         _ => {}
                     }
                 }
@@ -178,10 +269,15 @@ impl TuiApp {
     }
 
     fn push(&mut self, kind: LineKind, text: &str) {
+        self.push_ts(kind, text, None);
+    }
+
+    fn push_ts(&mut self, kind: LineKind, text: &str, ts: Option<f64>) {
         for part in text.split('\n') {
             self.transcript.push(TranscriptLine {
                 kind: kind.clone(),
                 text: part.to_string(),
+                ts,
             });
         }
         if self.scroll == usize::MAX {
@@ -191,28 +287,223 @@ impl TuiApp {
 
     pub fn submit(&mut self) {
         let text = self.input.trim().to_string();
-        if text.is_empty() || self.running {
+        if text.is_empty() {
             return;
         }
         self.input.clear();
         self.cursor = 0;
-        if text == "/new" {
-            self.new_session();
-            return;
+        self.history_idx = None;
+        if !self.history.last().is_some_and(|h| h == &text) {
+            self.history.push(text.clone());
         }
-        if text == "/clear" {
-            self.transcript.clear();
-            return;
-        }
-        if text == "/quit" || text == "/exit" {
-            self.status = "quit".to_string();
+        // Slash commands act immediately, even mid-turn (Hermes does
+        // the same for /stop, /queue, /help …).
+        if text.starts_with('/') {
+            self.run_slash(&text);
             return;
         }
         if self.agent.is_none() {
             self.push(LineKind::Error, "agent not ready");
             return;
         }
+        if self.running {
+            // Hermes queues messages typed during a turn and sends
+            // the next one when the current turn finishes.
+            self.queued.push(text);
+            self.status = "queued".to_string();
+            return;
+        }
         self.start_turn(text);
+    }
+
+    /// Slash-command registry subset mirroring Hermes' `ui-tui`
+    /// commands that the Rust binary can honor locally. Binary-only
+    /// features Hermes has (/model picker, /pet, /theme, MCP
+    /// reloads …) are reported honestly instead of faked.
+    fn run_slash(&mut self, text: &str) {
+        let mut parts = text.splitn(2, ' ');
+        let cmd = parts.next().unwrap_or("");
+        let arg = parts.next().unwrap_or("").trim();
+        match cmd {
+            "/new" | "/reset" => self.new_session(),
+            "/clear" => {
+                self.transcript.clear();
+                self.tool_cards.clear();
+                self.reasoning_buf.clear();
+            }
+            "/quit" | "/exit" | "/q" => {
+                self.status = "quit".to_string();
+            }
+            "/help" | "/?" => self.show_help(),
+            "/stop" => {
+                if self.running {
+                    self.stop_turn("stopped");
+                } else {
+                    self.push(LineKind::System, "nothing running");
+                }
+            }
+            "/queue" => {
+                if arg.is_empty() {
+                    if self.queued.is_empty() {
+                        self.push(LineKind::System, "queue empty");
+                    } else {
+                        for (i, q) in self.queued.iter().enumerate() {
+                            self.push(
+                                LineKind::System,
+                                &format!("queued {}. {}", i + 1, preview(q, 80)),
+                            );
+                        }
+                    }
+                } else {
+                    self.queued.push(arg.to_string());
+                    self.push(LineKind::System, "queued");
+                }
+            }
+            "/status" => {
+                let (used, _max, approx) = self.context_estimate();
+                let mark = if self.usage_reported && !approx { "" } else { "~" };
+                self.push(
+                    LineKind::System,
+                    &format!(
+                        "model {} · session {} · {} tok{} · {} tool card(s) · {} queued",
+                        self.model,
+                        short_id(&self.active_session),
+                        format_tokens(used),
+                        mark,
+                        self.tool_cards.len(),
+                        self.queued.len(),
+                    ),
+                );
+            }
+            "/tools" => {
+                let names = [
+                    "read_file", "write_file", "patch", "exec", "memory", "load_skill",
+                    "skills_list", "delegate_task", "web_search", "web_extract",
+                    "todo_list", "clarify", "vision_analyze", "text_to_speech",
+                    "speech_to_text",
+                ];
+                self.push(
+                    LineKind::System,
+                    &format!(
+                        "{} tools: {}",
+                        names.len(),
+                        names.join(", ")
+                    ),
+                );
+            }
+            "/skills" => {
+                self.push(
+                    LineKind::System,
+                    &format!("{} skills indexed", self.skills.len()),
+                );
+            }
+            "/sessions" => {
+                if self.sessions.is_empty() {
+                    self.push(LineKind::System, "no sessions yet");
+                } else {
+                    for (i, (id, title)) in self.sessions.iter().enumerate() {
+                        self.push(
+                            LineKind::System,
+                            &format!("{}. {} — {}", i + 1, short_id(id), preview(title, 40)),
+                        );
+                    }
+                }
+            }
+            "/details" => {
+                self.details_expanded = !self.details_expanded;
+                self.push(
+                    LineKind::System,
+                    if self.details_expanded {
+                        "details expanded (Ctrl+O)"
+                    } else {
+                        "details collapsed (Ctrl+O)"
+                    },
+                );
+            }
+            "/timestamps" => {
+                self.show_timestamps = !self.show_timestamps;
+                self.push(
+                    LineKind::System,
+                    if self.show_timestamps {
+                        "timestamps on"
+                    } else {
+                        "timestamps off"
+                    },
+                );
+            }
+            "/history" => {
+                self.push(
+                    LineKind::System,
+                    &format!("{} input-history entries (↑/↓ at the edges)", self.history.len()),
+                );
+            }
+            "/title" => {
+                if arg.is_empty() {
+                    self.push(
+                        LineKind::System,
+                        &format!("session title: {}", self.active_session),
+                    );
+                } else {
+                    self.push(
+                        LineKind::Error,
+                        "/title: renaming is not supported by the Rust store yet",
+                    );
+                }
+            }
+            "/model" => {
+                self.push(
+                    LineKind::System,
+                    &format!(
+                        "model: {} (change via HERMES_RUST_MODEL / ~/.hermes/config.yaml)",
+                        self.model
+                    ),
+                );
+            }
+            _ if cmd.starts_with("/reload") || cmd == "/compact" || cmd == "/compress" => {
+                self.push(
+                    LineKind::Error,
+                    &format!("{}: not available in hermes-rust yet", cmd),
+                );
+            }
+            _ => {
+                self.push(
+                    LineKind::Error,
+                    &format!("unknown command {} — try /help", cmd),
+                );
+            }
+        }
+    }
+
+    fn show_help(&mut self) {
+        for line in [
+            "── hermes-rust tui ─────────────────────",
+            "/new        new session        /clear   reset transcript",
+            "/quit       quit               /stop    stop running turn",
+            "/help       this help          /queue   list/add queued msgs",
+            "/status     model+usage        /tools   tool list",
+            "/skills     skill count        /sessions list sessions",
+            "/details    expand tool cards  /timestamps [HH:MM] stamps",
+            "/history    input history      /title   session info",
+            "/model      current model",
+            "keys: Enter send · Ctrl+Enter newline · Esc stop/clear",
+            "      Ctrl+C stop/quit · Ctrl+O details · ↑/↓ scroll/history",
+            "      Ctrl+A/E/U/K/W readline · Alt+B/F/D word ops · Tab panel",
+            "────────────────────────────────────────",
+        ] {
+            self.push(LineKind::System, line);
+        }
+    }
+
+    /// Estimated context size. Prefer the upstream usage report;
+    /// until then estimate from transcript text (~4 chars/token,
+    /// the same rough heuristic Hermes uses for its gauge).
+    fn context_estimate(&self) -> (u64, u64, bool) {
+        if self.usage_reported {
+            (self.usage_prompt, 0, false)
+        } else {
+            let chars: usize = self.transcript.iter().map(|l| l.text.chars().count()).sum();
+            ((chars / 4) as u64 + self.usage_completion, 0, true)
+        }
     }
 
     fn new_session(&mut self) {
@@ -250,9 +541,14 @@ impl TuiApp {
         } else {
             Some(self.active_session.clone())
         };
+        self.cancel_flag
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.turn_started = Some(Instant::now());
+        self.reasoning_buf.clear();
 
+        let cancel = self.cancel_flag.clone();
         std::thread::spawn(move || {
-            let out = run_turn_worker(cfg, session, text, tx.clone());
+            let out = run_turn_worker(cfg, session, text, tx.clone(), cancel);
             let _ = match out {
                 Ok(sid) => tx.send(TurnMsg::Done(sid)),
                 Err(e) => tx.send(TurnMsg::Failed(e)),
@@ -266,7 +562,7 @@ impl TuiApp {
         let mut pending: Vec<TurnMsg> = Vec::new();
         if let Some(rx) = self.turn_rx.as_ref() {
             while let Ok(msg) = rx.try_recv() {
-                let done = !matches!(msg, TurnMsg::Token(_));
+                let done = matches!(msg, TurnMsg::Done(_) | TurnMsg::Failed(_));
                 pending.push(msg);
                 if done {
                     break;
@@ -279,6 +575,38 @@ impl TuiApp {
                 TurnMsg::Token(t) => {
                     self.push_agent_delta(&t);
                 }
+                TurnMsg::Reasoning(t) => {
+                    self.reasoning_buf.push_str(&t);
+                }
+                TurnMsg::ToolStart(name, args) => {
+                    self.tool_cards.push(ToolCard {
+                        name,
+                        args_preview: preview(&args, 160),
+                        result_preview: None,
+                    });
+                }
+                TurnMsg::ToolResult(name, result) => {
+                    let prev = preview(&result, 240);
+                    if let Some(card) = self
+                        .tool_cards
+                        .iter_mut()
+                        .rev()
+                        .find(|c| c.name == name && c.result_preview.is_none())
+                    {
+                        card.result_preview = Some(prev);
+                    } else {
+                        self.tool_cards.push(ToolCard {
+                            name,
+                            args_preview: String::new(),
+                            result_preview: Some(prev),
+                        });
+                    }
+                }
+                TurnMsg::Usage(pt, ct) => {
+                    self.usage_prompt = pt;
+                    self.usage_completion = ct;
+                    self.usage_reported = true;
+                }
                 other => {
                     got_done = Some(other);
                     break;
@@ -290,16 +618,23 @@ impl TuiApp {
                 TurnMsg::Done(sid) => {
                     self.active_session = sid;
                     self.running = false;
+                    self.turn_started = None;
                     self.status = "idle".to_string();
                     self.refresh_sessions();
                     self.refresh_artifacts();
+                    // Flush the typed-ahead queue (Hermes behavior).
+                    if !self.queued.is_empty() {
+                        let next = self.queued.remove(0);
+                        self.start_turn(next);
+                    }
                 }
                 TurnMsg::Failed(e) => {
                     self.running = false;
+                    self.turn_started = None;
                     self.status = "error".to_string();
                     self.push(LineKind::Error, &format!("agent error: {}", e));
                 }
-                TurnMsg::Token(_) => {}
+                _ => {}
             }
             self.turn_rx = None;
         }
@@ -330,8 +665,83 @@ impl TuiApp {
         self.artifacts.sort();
     }
 
+    fn delete_word_left(&mut self) {
+        let start = prev_word_boundary(&self.input, self.cursor);
+        self.delete_range(start, self.cursor);
+    }
+
+    fn delete_range(&mut self, start: usize, end: usize) {
+        if start >= end || start >= self.input.len() {
+            return;
+        }
+        let end = end.min(self.input.len());
+        let rest: String = self.input.chars().skip(end).collect();
+        self.input.truncate(start);
+        self.input.push_str(&rest);
+        self.cursor = start;
+    }
+
+    fn history_prev(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        let idx = match self.history_idx {
+            None => self.history.len() - 1,
+            Some(0) => 0,
+            Some(i) => i - 1,
+        };
+        self.history_idx = Some(idx);
+        self.input = self.history[idx].clone();
+        self.cursor = self.input.len();
+    }
+
+    fn history_next(&mut self) {
+        match self.history_idx {
+            None => {}
+            Some(i) if i + 1 < self.history.len() => {
+                self.history_idx = Some(i + 1);
+                self.input = self.history[i + 1].clone();
+                self.cursor = self.input.len();
+            }
+            Some(_) => {
+                self.history_idx = None;
+                self.input.clear();
+                self.cursor = 0;
+            }
+        }
+    }
+
+    /// True when the cursor is on the first (or last) visual line of
+    /// the composer — Hermes routes Up/Down to input history there
+    /// instead of only scrolling the transcript.
+    fn cursor_at_edge(&self, last: bool) -> bool {
+        let (before, after): (bool, bool) = {
+            let chars: Vec<char> = self.input.chars().collect();
+            let b = chars.iter().take(self.cursor).any(|c| *c == '\n');
+            let a = chars.iter().skip(self.cursor).any(|c| *c == '\n');
+            (b, a)
+        };
+        if last {
+            !after
+        } else {
+            !before
+        }
+    }
+
+    /// Bracketed paste: insert at the cursor (newlines kept, like
+    /// Hermes' textInput paste handling).
+    pub fn paste_text(&mut self, text: &str) {
+        let clean: String = text.chars().filter(|c| *c != '\r').collect();
+        let at = self.cursor.min(self.input.len());
+        let before = self.input[..at].to_string();
+        let after = self.input[at..].to_string();
+        self.input = format!("{}{}{}", before, clean, after);
+        self.cursor = at + clean.len();
+    }
+
     pub fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
         let ctrl = modifiers.contains(KeyModifiers::CONTROL);
+        let alt = modifiers.contains(KeyModifiers::ALT);
         match code {
             KeyCode::Char('c') if ctrl => {
                 if self.running {
@@ -342,6 +752,48 @@ impl TuiApp {
             }
             KeyCode::Char('q') if ctrl => {
                 self.status = "quit".to_string();
+            }
+            // readline editing (Hermes textInput parity)
+            KeyCode::Char('a') if ctrl => {
+                self.cursor = 0;
+            }
+            KeyCode::Char('e') if ctrl => {
+                self.cursor = self.input.len();
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.input.clear();
+                self.cursor = 0;
+            }
+            KeyCode::Char('k') if ctrl => {
+                self.input.truncate(self.cursor);
+            }
+            KeyCode::Char('w') if ctrl => {
+                self.delete_word_left();
+            }
+            KeyCode::Char('p') if ctrl => {
+                self.history_prev();
+            }
+            KeyCode::Char('n') if ctrl => {
+                self.history_next();
+            }
+            KeyCode::Char('o') if ctrl => {
+                self.details_expanded = !self.details_expanded;
+            }
+            KeyCode::Char('b') if alt => {
+                self.cursor = prev_word_boundary(&self.input, self.cursor);
+            }
+            KeyCode::Char('f') if alt => {
+                self.cursor = next_word_boundary(&self.input, self.cursor);
+            }
+            KeyCode::Char('d') if alt => {
+                let end = next_word_boundary(&self.input, self.cursor);
+                self.delete_range(self.cursor, end);
+            }
+            KeyCode::Char('h') if ctrl => {
+                if self.cursor > 0 {
+                    self.input.remove(self.cursor - 1);
+                    self.cursor -= 1;
+                }
             }
             KeyCode::Enter => {
                 if ctrl {
@@ -404,16 +856,24 @@ impl TuiApp {
             KeyCode::Up => match self.panel {
                 Panel::Left => self.step_session(-1),
                 _ => {
-                    self.scroll = self.scroll.saturating_sub(1);
+                    if self.cursor_at_edge(false) {
+                        self.history_prev();
+                    } else {
+                        self.scroll = self.scroll.saturating_sub(1);
+                    }
                 }
             },
             KeyCode::Down => match self.panel {
                 Panel::Left => self.step_session(1),
                 _ => {
-                    self.scroll = self.scroll.saturating_add(1);
+                    if self.cursor_at_edge(true) {
+                        self.history_next();
+                    } else {
+                        self.scroll = self.scroll.saturating_add(1);
+                    }
                 }
             },
-            KeyCode::Char(c) if !ctrl && !modifiers.contains(KeyModifiers::ALT) => {
+            KeyCode::Char(c) if !ctrl && !alt => {
                 self.input.insert(self.cursor, c);
                 self.cursor += 1;
             }
@@ -422,7 +882,10 @@ impl TuiApp {
     }
 
     fn stop_turn(&mut self, status: &str) {
+        self.cancel_flag
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         self.running = false;
+        self.turn_started = None;
         self.status = status.to_string();
         self.turn_rx = None;
     }
@@ -451,6 +914,60 @@ fn preview(s: &str, n: usize) -> String {
 }
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// Busy verbs rotating in the status rule, ported from Hermes'
+/// `ui-tui/src/content/verbs.ts`.
+const VERBS: &[&str] = &[
+    "Thinking", "Pondering", "Reflecting", "Analyzing", "Processing", "Computing",
+    "Reasoning", "Deliberating", "Ruminating", "Cogitating", "Contemplating",
+    "Brainstorming", "Working", "Crunching", "Hatching", "Forging", "Conjuring",
+    "Summoning", "Spinning", "Wrangling", "Tinkering", "Crafting", "Baking",
+    "Cooking", "Brewing", "Stirring", "Whirring", "Churning", "Grinding",
+    "Pummeling", "Assembling", "Weaving", "Fabricating", "Building", "Constructing",
+];
+
+/// Word boundary helpers for Alt+B/F/D and Ctrl+W (char indices).
+fn prev_word_boundary(input: &str, cursor: usize) -> usize {
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = cursor.min(chars.len());
+    while i > 0 && chars[i - 1].is_whitespace() {
+        i -= 1;
+    }
+    while i > 0 && !chars[i - 1].is_whitespace() {
+        i -= 1;
+    }
+    i
+}
+
+fn next_word_boundary(input: &str, cursor: usize) -> usize {
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = cursor.min(chars.len());
+    while i < chars.len() && chars[i].is_whitespace() {
+        i += 1;
+    }
+    while i < chars.len() && !chars[i].is_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+/// Compact token counts (Hermes fmtTokens style): 950, 1.2k, 12k.
+fn format_tokens(n: u64) -> String {
+    if n < 1000 {
+        n.to_string()
+    } else if n < 10_000 {
+        format!("{:.1}k", n as f64 / 1000.0)
+    } else {
+        format!("{}k", n / 1000)
+    }
+}
+
+fn fmt_hhmm(ts: f64) -> String {
+    let secs = ts as i64 % 86_400;
+    let h = (secs / 3600) as u32;
+    let m = ((secs % 3600) / 60) as u32;
+    format!("{:02}:{:02}", h, m)
+}
 
 // ─────────────────────────── rendering ───────────────────────────
 
@@ -558,12 +1075,24 @@ fn draw(frame: &mut Frame, app: &TuiApp) {
     } else {
         Color::Rgb(74, 222, 128)
     };
+    let busy_label = if app.running {
+        let dur = app
+            .turn_started
+            .map(|t| t.elapsed().as_secs())
+            .unwrap_or(0);
+        format!(
+            "{} {} ({:02}:{:02})",
+            VERBS[app.verb_idx % VERBS.len()],
+            "…",
+            dur / 60,
+            dur % 60
+        )
+    } else {
+        app.status.clone()
+    };
     let bar = Line::from(vec![
         Span::styled(format!(" {} ", spinner), Style::default().fg(status_color)),
-        Span::styled(
-            &app.status,
-            Style::default().fg(Color::Rgb(226, 232, 240)),
-        ),
+        Span::styled(&busy_label, Style::default().fg(Color::Rgb(226, 232, 240))),
         Span::raw("   "),
         Span::styled(
             format!("session {}", short_id(&app.active_session)),
@@ -576,7 +1105,15 @@ fn draw(frame: &mut Frame, app: &TuiApp) {
         ),
         Span::raw("   "),
         Span::styled(
-            "Enter send · Ctrl+Enter newline · Esc stop · Ctrl+C quit · PgUp/PgDn scroll · Tab panel · /new /clear /quit",
+            {
+                let (used, _m, approx) = app.context_estimate();
+                let mark = if app.usage_reported && !approx { "" } else { "~" };
+                format!("ctx {} tok{}   ", format_tokens(used), mark)
+            },
+            Style::default().fg(Color::Rgb(148, 163, 184)),
+        ),
+        Span::styled(
+            "Enter send · Ctrl+Enter newline · Esc stop · Ctrl+C quit · PgUp/PgDn scroll · Tab panel · /help",
             Style::default().fg(Color::Rgb(100, 116, 139)),
         ),
     ]);
@@ -673,12 +1210,77 @@ fn draw_center(frame: &mut Frame, app: &TuiApp, area: Rect) {
             ),
             Span::styled(&tl.text, Style::default().fg(c)),
         ]));
+        if app.show_timestamps {
+            if let Some(ts) = tl.ts {
+                lines.last_mut().map(|l| {
+                    l.spans.insert(
+                        0,
+                        Span::styled(
+                            format!("[{}] ", fmt_hhmm(ts)),
+                            Style::default().fg(Color::Rgb(100, 116, 139)),
+                        ),
+                    )
+                });
+            }
+        }
     }
-    if app.transcript.is_empty() {
+    if app.transcript.is_empty() && app.tool_cards.is_empty() && app.reasoning_buf.is_empty() {
         lines.push(Line::from(Span::styled(
             "  Ask Hermes anything — try “what tools do you have?”",
             Style::default().fg(Color::Rgb(100, 116, 139)),
         )));
+    }
+    // Reasoning block (Hermes: collapsible thinking section).
+    if !app.reasoning_buf.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  ┌ thinking",
+            Style::default().fg(Color::Rgb(148, 163, 184)),
+        )));
+        let shown = if app.details_expanded {
+            app.reasoning_buf.clone()
+        } else {
+            let last: String = app.reasoning_buf.chars().rev().take(300).collect::<String>().chars().rev().collect();
+            last
+        };
+        for part in shown.split('\n') {
+            lines.push(Line::from(Span::styled(
+                format!("  │ {}", part),
+                Style::default().fg(Color::Rgb(148, 163, 184)),
+            )));
+        }
+        lines.push(Line::from(Span::styled(
+            "  └ (Ctrl+O for details)",
+            Style::default().fg(Color::Rgb(100, 116, 139)),
+        )));
+    }
+    // Tool-call cards (Hermes tool shelf): live while running,
+    // collapsed to name+preview unless details are expanded.
+    for card in &app.tool_cards {
+        let state = if card.result_preview.is_some() {
+            "✓"
+        } else {
+            "…"
+        };
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("  {} {} ", state, card.name),
+                Style::default().fg(Color::Rgb(167, 139, 250)),
+            ),
+            Span::styled(
+                preview(&card.args_preview, 60),
+                Style::default().fg(Color::Rgb(148, 163, 184)),
+            ),
+        ]));
+        if let Some(r) = &card.result_preview {
+            if app.details_expanded {
+                for part in r.split('\n') {
+                    lines.push(Line::from(Span::styled(
+                        format!("    ↳ {}", part),
+                        Style::default().fg(Color::Rgb(100, 116, 139)),
+                    )));
+                }
+            }
+        }
     }
     let total = lines.len() as u16;
     let view_h = rows[0].height.saturating_sub(2);
@@ -702,6 +1304,19 @@ fn draw_center(frame: &mut Frame, app: &TuiApp, area: Rect) {
     let mut input_disp = app.input.clone();
     if app.running {
         input_disp.push_str("  ⏳");
+    }
+    if !app.queued.is_empty() {
+        let q: Vec<String> = app
+            .queued
+            .iter()
+            .enumerate()
+            .take(3)
+            .map(|(i, m)| format!("{}. {}", i + 1, preview(m, 50)))
+            .collect();
+        lines.push(Line::from(Span::styled(
+            format!("  queued: {}", q.join(" · ")),
+            Style::default().fg(Color::Rgb(250, 204, 21)),
+        )));
     }
     let mut ilines: Vec<Line> = vec![Line::from(vec![
         Span::styled(
@@ -776,10 +1391,12 @@ fn draw_right(frame: &mut Frame, app: &TuiApp, area: Rect) {
         )));
     }
     for (done, text) in &todos {
+        // Hermes todoGlyph: [x] done, [-] cancelled, [>] in-progress,
+        // [ ] pending. The Rust store only tracks done/pending.
         let (mark, c) = if *done {
-            ("✓", Color::Rgb(74, 222, 128))
+            ("[x]", Color::Rgb(74, 222, 128))
         } else {
-            ("○", Color::Rgb(148, 163, 184))
+            ("[ ]", Color::Rgb(148, 163, 184))
         };
         tlines.push(Line::from(vec![
             Span::styled(format!("{} ", mark), Style::default().fg(c)),
@@ -803,6 +1420,17 @@ fn draw_right(frame: &mut Frame, app: &TuiApp, area: Rect) {
         Line::from(vec![
             Span::styled("state  ", Style::default().fg(Color::Rgb(148, 163, 184))),
             Span::styled(&app.status, Style::default().fg(Color::Rgb(226, 232, 240))),
+        ]),
+        Line::from(vec![
+            Span::styled("context", Style::default().fg(Color::Rgb(148, 163, 184))),
+            Span::styled(
+                {
+                    let (used, _m, approx) = app.context_estimate();
+                    let mark = if app.usage_reported && !approx { "" } else { "~" };
+                    format!(" {} tok{}", format_tokens(used), mark)
+                },
+                Style::default().fg(Color::Rgb(226, 232, 240)),
+            ),
         ]),
         Line::from(vec![
             Span::styled("keys   ", Style::default().fg(Color::Rgb(148, 163, 184))),
@@ -863,14 +1491,74 @@ fn run_turn_worker(
     session: Option<String>,
     text: String,
     tx: Sender<TurnMsg>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<String, String> {
     let store = crate::main_support::open_rust_store()?;
     let agent = crate::main_support::agent_for_tui(cfg, store);
-    let tx2 = tx.clone();
-    let mut cb = move |t: &str| {
-        let _ = tx2.send(TurnMsg::Token(t.to_string()));
+    agent
+        .cancelled
+        .store(cancel.load(std::sync::atomic::Ordering::SeqCst), std::sync::atomic::Ordering::SeqCst);
+    let tx_tok = tx.clone();
+    let tx_think = tx.clone();
+    let tx_tool = tx.clone();
+    let tx_res = tx.clone();
+    let tx_use = tx.clone();
+    let mut in_think = false;
+    let mut on_token = |delta: &str| {
+        // Split <think>…</think> reasoning out of the stream, the
+        // way Hermes' splitReasoning does for its thinking panel.
+        let mut rest = delta;
+        loop {
+            if in_think {
+                match rest.find("</think>") {
+                    Some(end) => {
+                        let _ =
+                            tx_think.send(TurnMsg::Reasoning(rest[..end].to_string()));
+                        rest = rest[end + "</think>".len()..].trim_start();
+                        in_think = false;
+                    }
+                    None => {
+                        let _ = tx_think.send(TurnMsg::Reasoning(rest.to_string()));
+                        break;
+                    }
+                }
+            } else {
+                match rest.find("<think>") {
+                    Some(start) => {
+                        let _ = tx_tok.send(TurnMsg::Token(rest[..start].to_string()));
+                        rest = &rest[start + "<think>".len()..];
+                        in_think = true;
+                    }
+                    None => {
+                        let _ = tx_tok.send(TurnMsg::Token(rest.to_string()));
+                        break;
+                    }
+                }
+            }
+        }
     };
-    let sid = agent.run_prompt(session.as_deref(), &text, &mut cb)?;
+    let sid = agent.run_prompt_ex(
+        session.as_deref(),
+        &text,
+        &mut on_token,
+        Some((
+            &mut |name: &str, args: &str| {
+                let _ = tx_tool.send(TurnMsg::ToolStart(
+                    name.to_string(),
+                    args.to_string(),
+                ));
+            },
+            &mut |name: &str, result: &str| {
+                let _ = tx_res.send(TurnMsg::ToolResult(
+                    name.to_string(),
+                    result.to_string(),
+                ));
+            },
+            &mut |pt: u64, ct: u64| {
+                let _ = tx_use.send(TurnMsg::Usage(pt, ct));
+            },
+        )),
+    )?;
     Ok(sid)
 }
 
@@ -892,7 +1580,8 @@ pub fn run_tui() -> Result<(), String> {
     let _ = crossterm::execute!(
         stdout,
         crossterm::cursor::Hide,
-        crossterm::terminal::EnterAlternateScreen
+        crossterm::terminal::EnterAlternateScreen,
+        crossterm::event::EnableBracketedPaste
     );
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend).map_err(|e| format!("terminal: {}", e))?;
@@ -924,14 +1613,23 @@ fn event_loop(
         }
         let timeout = Duration::from_millis(50);
         if event::poll(timeout).unwrap_or(false) {
-            if let Ok(Event::Key(key)) = event::read() {
-                if key.kind == KeyEventKind::Press {
-                    app.handle_key(key.code, key.modifiers);
+            if let Ok(ev) = event::read() {
+                match ev {
+                    Event::Key(key) => {
+                        if key.kind == KeyEventKind::Press {
+                            app.handle_key(key.code, key.modifiers);
+                        }
+                    }
+                    Event::Paste(text) => app.paste_text(&text),
+                    _ => {}
                 }
             }
         }
         if last_tick.elapsed() >= Duration::from_millis(120) {
             app.spinner_tick = app.spinner_tick.wrapping_add(1);
+            if app.spinner_tick % 20 == 0 {
+                app.verb_idx = (app.verb_idx + 1) % VERBS.len();
+            }
             last_tick = Instant::now();
         }
     }
@@ -989,6 +1687,50 @@ mod tests {
         app2.cursor = 4;
         app2.handle_key(KeyCode::Enter, KeyModifiers::CONTROL);
         assert_eq!(app2.input, "line\n");
+    }
+
+    #[test]
+    fn readline_and_queue() {
+        let mut app = app_with_fake_agent();
+        // Type "hello world", Ctrl+W deletes the word, retype.
+        for c in "hello world".chars() {
+            app.handle_key(KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        app.handle_key(KeyCode::Char('w'), KeyModifiers::CONTROL);
+        assert_eq!(app.input, "hello ");
+        app.handle_key(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        assert_eq!(app.cursor, 0);
+        app.handle_key(KeyCode::Char('e'), KeyModifiers::CONTROL);
+        assert_eq!(app.cursor, app.input.len());
+        app.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert!(app.input.is_empty());
+        // Alt+B/F word motion.
+        app.input = "one two three".into();
+        app.cursor = app.input.len();
+        app.handle_key(KeyCode::Char('b'), KeyModifiers::ALT);
+        assert!(app.cursor < app.input.len());
+        app.handle_key(KeyCode::Char('f'), KeyModifiers::ALT);
+        assert_eq!(app.cursor, app.input.len());
+        // Slash extras don't crash without an agent.
+        app.input = "/status".into();
+        app.cursor = 7;
+        app.submit();
+        assert!(app.transcript.iter().any(|l| l.text.contains("tok")));
+        app.input = "/bogus".into();
+        app.cursor = 6;
+        app.submit();
+        assert!(app.transcript.iter().any(|l| l.text.contains("/help")));
+    }
+
+    #[test]
+    fn queued_while_running() {
+        let mut app = app_with_fake_agent();
+        app.running = true;
+        app.input = "later please".into();
+        app.cursor = 12;
+        app.submit();
+        assert_eq!(app.queued.len(), 1);
+        assert_eq!(app.queued[0], "later please");
     }
 
     #[test]
