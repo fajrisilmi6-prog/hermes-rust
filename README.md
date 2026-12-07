@@ -28,11 +28,13 @@ live Python Hermes database during the strangler-port phase.
    env `HERMES_RUST_*` wins, no new YAML dep).~~ Done (363a7c6+172cb19):
    env > `config.yaml` > `.env` `key_env` of the matching `custom_providers`
    entry > defaults. Verified end-to-end with zero env vars (CI 47799119499).
-3. Gateway: `hermes-rust gateway [bind]` (default `127.0.0.1:8642`) —
-   localhost webhook bridge (`/health`, `/webhook`) parsing Telegram-update
-   and generic JSON shapes, stable per-conversation sessions
-   (`gateway_sessions` map). Live transports (Telegram long-poll /
-   Discord gateway) need a TLS client and come next, one by one.
+3. Gateway: two transports behind the same bridge core.
+   - `hermes-rust gateway [bind]` (default `127.0.0.1:8642`) — localhost
+     webhook (`/health`, `/webhook`), Telegram-update + generic JSON shapes,
+     stable per-conversation sessions (`gateway_sessions` map).
+   - `hermes-rust telegram` — live Telegram long-poll (`getUpdates` 30s,
+     `sendMessage` replies, `TELEGRAM_ALLOWED_USERS` allowlist). Token from
+     `TELEGRAM_BOT_TOKEN` (env or `~/.hermes/.env`). First TLS dep: `ureq`.
 4. Strangler units from the analyze plan (618 Ready candidates) via
    `rust-anything record/diff/gate`, built only in Actions.
 

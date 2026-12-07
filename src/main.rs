@@ -147,6 +147,49 @@ fn cmd_chat(prompt: &str) -> ExitCode {
     }
 }
 
+fn cmd_telegram() -> ExitCode {
+    let token = std::env::var("TELEGRAM_BOT_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("HERMES_RUST_TELEGRAM_TOKEN").ok().filter(|s| !s.trim().is_empty()))
+        .or_else(|| crate::agent::dotenv_key(&hermes_home(), "TELEGRAM_BOT_TOKEN"))
+        .filter(|s| !s.trim().is_empty());
+    let Some(token) = token else {
+        eprintln!("telegram: no bot token. Set TELEGRAM_BOT_TOKEN (env or ~/.hermes/.env).");
+        return ExitCode::from(2);
+    };
+    let allowed_users: Vec<i64> = std::env::var("TELEGRAM_ALLOWED_USERS")
+        .or_else(|_| crate::agent::dotenv_key(&hermes_home(), "TELEGRAM_ALLOWED_USERS").ok_or_else(|| std::env::VarError::NotPresent))
+        .map(|s| {
+            s.split(',')
+                .filter_map(|p| p.trim().parse::<i64>().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let cfg = match AgentConfig::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("config: {}", e);
+            return ExitCode::from(2);
+        }
+    };
+    let store = match rust_store() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("store: {}", e);
+            return ExitCode::from(2);
+        }
+    };
+    let agent = Agent::new(cfg, store);
+    match gateway::serve_telegram(agent, token, allowed_users) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("telegram: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn cmd_gateway(bind: &str) -> ExitCode {
     let cfg = match AgentConfig::from_env() {
         Ok(c) => c,
@@ -206,6 +249,7 @@ fn main() -> ExitCode {
                 &prompt
             })
         }
+        Some("telegram") => cmd_telegram(),
         Some("gateway") => {
             // `gateway [bind]` — default URL from env or 127.0.0.1:8642.
             let bind = args
@@ -222,7 +266,7 @@ fn main() -> ExitCode {
         Some(other) => {
             eprintln!("unknown command: {}", other);
             eprintln!(
-                "usage: hermes-rust [doctor|sessions [rust ]ls [N]|sessions rust show <id>|chat <prompt>|gateway [bind]]"
+                "usage: hermes-rust [doctor|sessions [rust ]ls [N]|sessions rust show <id>|chat <prompt>|gateway [bind]|telegram]"
             );
             ExitCode::from(2)
         }

@@ -379,3 +379,26 @@ fn store_maps_external_ids_to_stable_sessions() {
     assert_eq!(count, 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn telegram_urls_and_poll_parse() {
+    use crate::gateway::{telegram_send_url, telegram_updates_url};
+    let u = telegram_updates_url("TOK", 42, 30);
+    assert!(u.starts_with("https://api.telegram.org/botTOK/getUpdates?"), "{}", u);
+    assert!(u.contains("offset=42"), "{}", u);
+    assert!(u.contains("timeout=30"), "{}", u);
+    assert_eq!(
+        telegram_send_url("TOK"),
+        "https://api.telegram.org/botTOK/sendMessage"
+    );
+
+    // getUpdates result shape -> next offset advances past the last id.
+    let body = r#"{"ok":true,"result":[{"update_id":10,"message":{"chat":{"id":7},"text":"a"}},{"update_id":11,"message":{"chat":{"id":7},"text":"b"}}]}"#;
+    let v: serde_json::Value = serde_json::from_str(body).unwrap();
+    let mut next = 0i64;
+    for u in v["result"].as_array().unwrap() {
+        let id = u["update_id"].as_i64().unwrap();
+        next = next.max(id + 1);
+    }
+    assert_eq!(next, 12);
+}

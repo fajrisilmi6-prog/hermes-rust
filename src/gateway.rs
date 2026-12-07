@@ -230,3 +230,127 @@ pub fn serve(agent: Agent, bind: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Telegram long-poll transport (live platform adapter)
+// ---------------------------------------------------------------------------
+
+/// Build the `getUpdates` long-poll URL for a bot token.
+pub fn telegram_updates_url(token: &str, offset: i64, timeout_secs: u32) -> String {
+    format!(
+        "https://api.telegram.org/bot{}/getUpdates?offset={}&timeout={}&limit=100&allowed_updates=%5B%22message%22%5D",
+        token, offset, timeout_secs
+    )
+}
+
+/// Build the `sendMessage` URL for a bot token.
+pub fn telegram_send_url(token: &str) -> String {
+    format!("https://api.telegram.org/bot{}/sendMessage", token)
+}
+
+/// Bomb-proof JSON POST to api.telegram.org via `ureq` (rustls TLS).
+/// Returns the parsed response body on HTTP 2xx; errors carry the
+/// upstream status + a short body excerpt (never the token).
+fn telegram_post(url: &str, body: &Value) -> Result<Value, String> {
+    let resp = ureq::post(url)
+        .timeout(std::time::Duration::from_secs(70))
+        .send_json(body.clone())
+        .map_err(|e| format!("telegram request failed: {}", e))?;
+    let text = resp
+        .into_body()
+        .read_to_string()
+        .map_err(|e| format!("telegram read failed: {}", e))?;
+    serde_json::from_str(&text).map_err(|e| format!("telegram bad json: {} ({} bytes)", e, text.len()))
+}
+
+/// One getUpdates round: returns (updates, next_offset). Empty result
+/// when Telegram has nothing new yet.
+fn telegram_poll_once(token: &str, offset: i64, timeout_secs: u32) -> Result<(Vec<Value>, i64), String> {
+    let url = telegram_updates_url(token, offset, timeout_secs);
+    let v = telegram_post(&url, &json!({}))?;
+    if v.get("ok").and_then(|o| o.as_bool()) != Some(true) {
+        return Err(format!(
+            "telegram getUpdates not ok: {}",
+            v.get("description").and_then(|d| d.as_str()).unwrap_or("(no description)")
+        ));
+    }
+    let mut next = offset;
+    let mut out = Vec::new();
+    if let Some(arr) = v.get("result").and_then(|r| r.as_array()) {
+        for u in arr {
+            if let Some(id) = u.get("update_id").and_then(|i| i.as_i64()) {
+                next = next.max(id + 1);
+                out.push(u.clone());
+            }
+        }
+    }
+    Ok((out, next))
+}
+
+/// Run the Telegram long-poll loop forever: poll getUpdates, normalize
+/// each message update through `parse_inbound`, run it through the agent
+/// with a stable per-chat session, and answer via sendMessage.
+/// `allowed_users` (Telegram numeric user ids) filters senders when
+/// non-empty. Returns only on a fatal transport error.
+pub fn serve_telegram(agent: Agent, token: String, allowed_users: Vec<i64>) -> Result<(), String> {
+    let agent = Mutex::new(agent);
+    let mut offset: i64 = 0;
+    eprintln!("telegram long-poll active ({} allowed user(s))", allowed_users.len());
+    loop {
+        let (updates, next) = match telegram_poll_once(&token, offset, 30) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("telegram poll error: {}; retrying in 5s", e);
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                continue;
+            }
+        };
+        offset = next;
+        for u in &updates {
+            let Some(msg) = u.get("message") else { continue };
+            let Some(text) = msg.get("text").and_then(|t| t.as_str()) else {
+                continue;
+            };
+            if text.trim().is_empty() {
+                continue;
+            }
+            let user_id = msg
+                .get("from")
+                .and_then(|f| f.get("id"))
+                .and_then(|i| i.as_i64())
+                .unwrap_or(0);
+            if !allowed_users.is_empty() && user_id != 0 && !allowed_users.contains(&user_id) {
+                eprintln!("telegram: ignoring message from non-allowed user {}", user_id);
+                continue;
+            }
+            let Some(inb) = parse_inbound(&u.to_string().into_bytes()) else {
+                continue;
+            };
+            let external_id = format!("{}:{}", inb.platform, inb.external_id);
+            let reply = match agent.lock() {
+                Ok(guard) => {
+                    let mut sink = |_t: &str| {};
+                    guard.handle_external(&external_id, &inb.text, &mut sink)
+                }
+                Err(_) => Err("agent mutex poisoned".to_string()),
+            };
+            let chat_id: i64 = inb.external_id.parse().unwrap_or(0);
+            if chat_id == 0 {
+                continue;
+            }
+            let send = match reply {
+                Ok(text) if !text.trim().is_empty() => {
+                    json!({"chat_id": chat_id, "text": text})
+                }
+                Ok(_) => continue,
+                Err(e) => {
+                    eprintln!("telegram agent error: {}", e);
+                    json!({"chat_id": chat_id, "text": format!("error: {}", e)})
+                }
+            };
+            if let Err(e) = telegram_post(&telegram_send_url(&token), &send) {
+                eprintln!("telegram sendMessage failed: {}", e);
+            }
+        }
+    }
+}

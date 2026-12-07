@@ -173,7 +173,7 @@ pub(crate) fn parse_config_yaml(text: &str) -> Option<(String, String, String, S
 /// Look up a key in `$HERMES_HOME/.env` (KEY=value lines, optional quotes
 /// and `export` prefix). Returns None when unset/absent. Secrets are
 /// never logged by callers.
-pub(crate) fn dotenv_key(home: &Path, name: &str) -> Option<String> {
+pub fn dotenv_key(home: &Path, name: &str) -> Option<String> {
     let text = std::fs::read_to_string(home.join(".env")).ok()?;
     for raw in text.lines() {
         let line = raw.trim();
