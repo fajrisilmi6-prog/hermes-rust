@@ -571,7 +571,7 @@ async fn discord_session(
     let url = format!("{}{}v=10&encoding=json", base, q);
 
     // 2. Connect (wss via rustls; chatty error strings sans token).
-    let (mut ws, _resp) = tokio_tungstenite::connect_async(&url)
+    let (ws, _resp) = tokio_tungstenite::connect_async(&url)
         .await
         .map_err(|e| format!("discord ws connect failed: {}", e))?;
 
