@@ -181,6 +181,8 @@ fn read_streaming_response(
     api_key: &str,
     on_token: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(60)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(60)));
     let req = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n",
         path,
@@ -258,7 +260,27 @@ fn read_streaming_response(
             pending.clear();
         }
     }
-    let _ = status; // non-200 handled by caller via empty aggregate
+    // ponytail: non-200 is an error, never an empty answer. Upstreams
+    // report auth failures as JSON {"error":{...}} (e.g. 9Router
+    // "Missing API key"), which parse_sse would otherwise swallow and
+    // the caller would persist as a blank assistant message.
+    if status != 200 {
+        let body_text = String::from_utf8_lossy(&decoded).into_owned();
+        let detail = serde_json::from_str::<Value>(&body_text)
+            .ok()
+            .and_then(|v| v.get("error").cloned())
+            .map(|e| e.to_string())
+            .filter(|s| s != "null")
+            .unwrap_or_else(|| {
+                let t = body_text.trim();
+                if t.is_empty() {
+                    "(empty body)".to_string()
+                } else {
+                    t.chars().take(300).collect()
+                }
+            });
+        return Err(format!("HTTP {}: {}", status, detail));
+    }
     let text = String::from_utf8_lossy(&decoded).into_owned();
 
     // SSE: aggregate data: lines, emit tokens, collect function_call deltas.

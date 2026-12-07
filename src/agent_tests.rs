@@ -150,10 +150,10 @@ fn fake_upstream_loop() {
         let body1 = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"/etc/hostname\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n";
         let body2 = "data: {\"choices\":[{\"delta\":{\"content\":\"hostname read ok\"}}]}\n\ndata: [DONE]\n\n";
         for (i, body) in [body1, body2].iter().enumerate() {
-            let (mut s, _) = listener.accept().unwrap();
-            s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            let (mut c, _sid) = listener.accept().unwrap();
+            c.set_read_timeout(Some(std::time::Duration::from_secs(10)))
                 .unwrap();
-            let req = read_request(&mut s);
+            let req = read_request(&mut c);
             assert!(
                 req.contains("POST /v1/chat/completions"),
                 "req {}: {}",
@@ -173,8 +173,8 @@ fn fake_upstream_loop() {
                 body.len(),
                 body
             );
-            s.write_all(resp.as_bytes()).unwrap();
-            let _ = s.flush();
+            c.write_all(resp.as_bytes()).unwrap();
+            let _ = c.flush();
         }
     });
 
@@ -189,9 +189,7 @@ fn fake_upstream_loop() {
     let agent = Agent::new(cfg, store);
     let mut streamed = String::new();
     let sid = agent
-        .run_prompt(None, "read /etc/hostname please", &mut |t| {
-            streamed.push_str(t)
-        })
+        .run_prompt(None, "read /etc/hostname please", &mut |t| streamed.push_str(t))
         .unwrap();
     handle.join().unwrap();
     assert!(
@@ -203,5 +201,49 @@ fn fake_upstream_loop() {
     let roles: Vec<&str> = hist.iter().map(|m| m.role.as_str()).collect();
     assert_eq!(roles, vec!["user", "assistant", "tool", "assistant"]);
     assert!(hist[3].content.as_deref() == Some("hostname read ok"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Regression: a non-200 JSON error body (e.g. 9Router "Missing API
+/// key") must surface as Err, not as a silently blank assistant answer.
+#[test]
+fn http_error_surfaces_not_blank_answer() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let (mut c, _) = listener.accept().unwrap();
+        c.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        let _req = read_request(&mut c);
+        let body = "{\"error\":{\"message\":\"Missing API key\",\"type\":\"authentication_error\",\"code\":\"invalid_api_key\"}}";
+        let resp = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        c.write_all(resp.as_bytes()).unwrap();
+        let _ = c.flush();
+    });
+    let dir = std::env::temp_dir().join(format!("hrust-401-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let cfg = AgentConfig {
+        base_url: format!("http://127.0.0.1:{}/v1", port),
+        api_key: String::new(),
+        model: "fake-model".into(),
+    };
+    let store = Store::open(&dir.join("loop.db")).unwrap();
+    let agent = Agent::new(cfg, store);
+    let mut streamed = String::new();
+    let err = agent
+        .run_prompt(None, "hello", &mut |t| streamed.push_str(t))
+        .unwrap_err();
+    handle.join().unwrap();
+    assert!(err.contains("401"), "err should carry HTTP status: {}", err);
+    assert!(
+        err.contains("Missing API key"),
+        "err should carry upstream message: {}",
+        err
+    );
+    assert!(streamed.is_empty(), "nothing should stream on error: {}", streamed);
+    assert_eq!(agent.store.session_count().unwrap(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
