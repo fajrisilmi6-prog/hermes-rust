@@ -1179,7 +1179,7 @@ fn field_matches(spec: &str, value: u32, lo: u32, hi: u32) -> bool {
         if value < a || value > b {
             return false;
         }
-        (value - a) % step == 0
+        (value - a).is_multiple_of(step)
     })
 }
 
@@ -1196,6 +1196,9 @@ pub struct LocalTime {
     pub day: u32,
     pub hour: u32,
     pub minute: u32,
+    /// Seconds within the minute (kept for completeness; currently
+    /// unused by the scheduler — `#[allow(dead_code)]` silences clippy).
+    #[allow(dead_code)]
     pub second: u32,
     /// 0 = Sunday .. 6 = Saturday.
     pub weekday: u32,
@@ -1299,7 +1302,7 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
     let y = if month <= 2 { year - 1 } else { year };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = (y - era * 400) as i64;
-    let mp = ((month + 9) % 12) as i64;
+    let mp = (month + 9) % 12;
     let doy = (153 * mp + 2) / 5 + day as i64 - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
@@ -1431,7 +1434,7 @@ pub fn cron_deliver(job: &CronJob, text: &str, tokens: &DeliveryTokens) {
         }
         let body = json!({"chat_id": chat, "text": text});
         match telegram_send_status(&tokens.telegram_bot_token, "sendMessage", &body) {
-            Ok(st) if st == 200 => {}
+            Ok(200) => {}
             Ok(st) => eprintln!("[cron {}] telegram deliver HTTP {}", job.id, st),
             Err(e) => eprintln!("[cron {}] telegram deliver failed: {}", job.id, e),
         }
