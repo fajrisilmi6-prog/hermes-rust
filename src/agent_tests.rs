@@ -254,3 +254,57 @@ fn http_error_surfaces_not_blank_answer() {
     assert_eq!(agent.store.session_count().unwrap(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn config_yaml_parses_model_block() {
+    let text = r#"
+model:
+  default: AGY
+  provider: custom
+  base_url: http://localhost:20128/v1
+  api_key: sk-secret
+custom_providers:
+  - name: AGY9Router
+"#;
+    let (b, k, m) = parse_config_yaml(text).unwrap();
+    assert_eq!(b, "http://localhost:20128/v1");
+    assert_eq!(k, "sk-secret");
+    assert_eq!(m, "AGY");
+}
+
+#[test]
+fn config_yaml_quotes_and_missing_block() {
+    let text = "model:\n  default: 'my-model'\n  base_url: \"http://h:1/v1\" # comment\n  api_key: key # trailing\n";
+    let (b, k, m) = parse_config_yaml(text).unwrap();
+    assert_eq!(m, "my-model");
+    assert_eq!(b, "http://h:1/v1");
+    assert_eq!(k, "key");
+    assert!(parse_config_yaml("other:
+  default: x\n").is_none());
+}
+
+#[test]
+fn resolve_config_env_wins_then_yaml_then_defaults() {
+    let yaml = Some((
+        "http://yaml:9/v1".into(),
+        "yaml-key".into(),
+        "yaml-model".into(),
+    ));
+    let c = resolve_config(
+        Some("http://env:1/v1".into()),
+        None,
+        Some("env-model".into()),
+        yaml.clone(),
+    );
+    assert_eq!(c.base_url, "http://env:1/v1");
+    assert_eq!(c.api_key, "yaml-key");
+    assert_eq!(c.model, "env-model");
+    let c = resolve_config(None, None, None, yaml);
+    assert_eq!(c.base_url, "http://yaml:9/v1");
+    assert_eq!(c.model, "yaml-model");
+    assert_eq!(c.api_key, "yaml-key");
+    let c = resolve_config(None, None, None, None);
+    assert_eq!(c.base_url, "http://127.0.0.1:20128/v1");
+    assert_eq!(c.model, "gpt-5.5");
+    assert!(c.api_key.is_empty());
+}

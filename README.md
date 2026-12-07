@@ -3,14 +3,14 @@
 Rewrite of [Hermes Agent](https://github.com/NousResearch/hermes-agent) in Rust.
 GitHub Actions is the build farm; the homeserver never compiles Rust locally.
 
-## Status: v0 skeleton (build pipeline proven first)
+## Status: build pipeline proven + agent core running (verified in Actions)
 
 Before porting 931k lines (1,161 units per `rust-anything analyze`) unit by
 unit, v0 proves the delivery path end to end:
 
 - `hermes-rust doctor` — resolves `$HERMES_HOME`, opens `state.db` read-only
 - `hermes-rust sessions ls [N]` — lists recent sessions from the Python store
-- `hermes-rust chat <prompt>` — stub echo (real agent loop is the next spike)
+- `hermes-rust chat <prompt>` — real agent loop done: OpenAI-compatible streaming + tool calling (`read_file`/`exec`), own SQLite store
 
 The workflow `.github/workflows/rebuild.yml` runs fmt, clippy, tests, a
 release build, a smoke check, and uploads `hermes-rust-linux-x86_64` as an
@@ -21,10 +21,11 @@ live Python Hermes database during the strangler-port phase.
 
 ## Next spikes (risk-ordered)
 
-1. Agent loop core: provider transport (OpenAI-compatible streaming) + tool
-   dispatch that matches Python Hermes semantics.
-2. Config: parse `~/.hermes/config.yaml` with the same keys the Python CLI
-   writes via `hermes config set`.
+1. ~~Agent loop core: provider transport (OpenAI-compatible streaming) + tool
+   dispatch that matches Python Hermes semantics.~~ Done (5fad383+845799d,
+   CI run 47737146064 green incl. gnu+musl builds).
+2. Config: parse `~/.hermes/config.yaml` (`model.default`/`base_url`/`api_key`;
+   env `HERMES_RUST_*` wins, no new YAML dep).
 3. Gateway platforms one by one (Telegram/Discord/WhatsApp bridge first),
    behind the same message contracts `state.db` already stores.
 4. Strangler units from the analyze plan (618 Ready candidates) via

@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -36,17 +36,117 @@ pub struct AgentConfig {
     pub model: String,
 }
 
+fn home_dir() -> PathBuf {
+    if let Ok(h) = std::env::var("HERMES_HOME") {
+        if !h.trim().is_empty() {
+            return PathBuf::from(h);
+        }
+    }
+    let base = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join(".hermes")
+}
+
+fn yaml_value(v: &str) -> String {
+    let v = v.trim();
+    if let Some(q) = v.chars().next().filter(|c| *c == '"' || *c == '\'') {
+        return match v[1..].find(q) {
+            Some(end) => v[1..1 + end].to_string(),
+            None => v[1..].to_string(),
+        };
+    }
+    let v = match v.find(" #") {
+        Some(i) => &v[..i],
+        None => v,
+    };
+    v.trim().to_string()
+}
+
+/// Parse the top-level `model:` block of Hermes' config.yaml into
+/// (base_url, api_key, model). ponytail: hand-rolled line scan — no YAML
+/// dep; only the three keys the agent needs, quoted values and trailing
+/// comments handled. The model name lives under `default:` (the key the
+/// Python CLI writes).
+pub(crate) fn parse_config_yaml(text: &str) -> Option<(String, String, String)> {
+    let (mut base_url, mut api_key, mut model) =
+        (String::new(), String::new(), String::new());
+    let mut in_model = false;
+    let mut found = false;
+    for raw in text.lines() {
+        let line = raw.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if indent == 0 {
+            in_model = trimmed == "model:" || trimmed.starts_with("model: ");
+            found = found || in_model;
+            continue;
+        }
+        if !in_model {
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let val = yaml_value(v);
+        match k.trim() {
+            "base_url" => base_url = val,
+            "api_key" => api_key = val,
+            "default" | "model" => model = val,
+            _ => {}
+        }
+    }
+    if found {
+        Some((base_url, api_key, model))
+    } else {
+        None
+    }
+}
+
+/// Precedence: env > config.yaml > built-in defaults.
+pub(crate) fn resolve_config(
+    env_base: Option<String>,
+    env_key: Option<String>,
+    env_model: Option<String>,
+    yaml: Option<(String, String, String)>,
+) -> AgentConfig {
+    let pick = |env: Option<String>, y: String| -> String {
+        match env {
+            Some(v) if !v.trim().is_empty() => v,
+            _ if !y.trim().is_empty() => y,
+            _ => String::new(),
+        }
+    };
+    let (yb, yk, ym) = yaml.unwrap_or_default();
+    let base_url = pick(env_base, yb);
+    let model = pick(env_model, ym);
+    AgentConfig {
+        base_url: if base_url.trim().is_empty() {
+            "http://127.0.0.1:20128/v1".into()
+        } else {
+            base_url
+        },
+        api_key: pick(env_key, yk),
+        model: if model.trim().is_empty() {
+            "gpt-5.5".into()
+        } else {
+            model
+        },
+    }
+}
+
 impl AgentConfig {
     pub fn from_env() -> Result<AgentConfig, String> {
-        let base_url = std::env::var("HERMES_RUST_BASE_URL")
-            .unwrap_or_else(|_| "http://127.0.0.1:20128/v1".to_string());
-        let api_key = std::env::var("HERMES_RUST_API_KEY").unwrap_or_default();
-        let model = std::env::var("HERMES_RUST_MODEL").unwrap_or_else(|_| "gpt-5.5".to_string());
-        Ok(AgentConfig {
-            base_url,
-            api_key,
-            model,
-        })
+        let yaml = std::fs::read_to_string(home_dir().join("config.yaml"))
+            .ok()
+            .and_then(|t| parse_config_yaml(&t));
+        Ok(resolve_config(
+            std::env::var("HERMES_RUST_BASE_URL").ok(),
+            std::env::var("HERMES_RUST_API_KEY").ok(),
+            std::env::var("HERMES_RUST_MODEL").ok(),
+            yaml,
+        ))
     }
 
     fn chat_url(&self) -> (String, u16, String) {
