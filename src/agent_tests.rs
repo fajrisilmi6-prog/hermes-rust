@@ -384,7 +384,11 @@ fn store_maps_external_ids_to_stable_sessions() {
 fn telegram_urls_and_poll_parse() {
     use crate::gateway::{telegram_send_url, telegram_updates_url};
     let u = telegram_updates_url("TOK", 42, 30);
-    assert!(u.starts_with("https://api.telegram.org/botTOK/getUpdates?"), "{}", u);
+    assert!(
+        u.starts_with("https://api.telegram.org/botTOK/getUpdates?"),
+        "{}",
+        u
+    );
     assert!(u.contains("offset=42"), "{}", u);
     assert!(u.contains("timeout=30"), "{}", u);
     assert_eq!(

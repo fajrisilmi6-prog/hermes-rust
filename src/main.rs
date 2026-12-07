@@ -151,7 +151,11 @@ fn cmd_telegram() -> ExitCode {
     let token = std::env::var("TELEGRAM_BOT_TOKEN")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| std::env::var("HERMES_RUST_TELEGRAM_TOKEN").ok().filter(|s| !s.trim().is_empty()))
+        .or_else(|| {
+            std::env::var("HERMES_RUST_TELEGRAM_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
         .or_else(|| crate::agent::dotenv_key(&hermes_home(), "TELEGRAM_BOT_TOKEN"))
         .filter(|s| !s.trim().is_empty());
     let Some(token) = token else {
@@ -159,7 +163,10 @@ fn cmd_telegram() -> ExitCode {
         return ExitCode::from(2);
     };
     let allowed_users: Vec<i64> = std::env::var("TELEGRAM_ALLOWED_USERS")
-        .or_else(|_| crate::agent::dotenv_key(&hermes_home(), "TELEGRAM_ALLOWED_USERS").ok_or_else(|| std::env::VarError::NotPresent))
+        .or_else(|_| {
+            crate::agent::dotenv_key(&hermes_home(), "TELEGRAM_ALLOWED_USERS")
+                .ok_or_else(|| std::env::VarError::NotPresent)
+        })
         .map(|s| {
             s.split(',')
                 .filter_map(|p| p.trim().parse::<i64>().ok())

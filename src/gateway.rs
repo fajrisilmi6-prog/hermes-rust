@@ -252,26 +252,37 @@ pub fn telegram_send_url(token: &str) -> String {
 /// Returns the parsed response body on HTTP 2xx; errors carry the
 /// upstream status + a short body excerpt (never the token).
 fn telegram_post(url: &str, body: &Value) -> Result<Value, String> {
-    let resp = ureq::post(url)
-        .timeout(std::time::Duration::from_secs(70))
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(70)))
+        .build()
+        .new_agent();
+    let resp = agent
+        .post(url)
         .send_json(body.clone())
         .map_err(|e| format!("telegram request failed: {}", e))?;
     let text = resp
         .into_body()
         .read_to_string()
         .map_err(|e| format!("telegram read failed: {}", e))?;
-    serde_json::from_str(&text).map_err(|e| format!("telegram bad json: {} ({} bytes)", e, text.len()))
+    serde_json::from_str(&text)
+        .map_err(|e| format!("telegram bad json: {} ({} bytes)", e, text.len()))
 }
 
 /// One getUpdates round: returns (updates, next_offset). Empty result
 /// when Telegram has nothing new yet.
-fn telegram_poll_once(token: &str, offset: i64, timeout_secs: u32) -> Result<(Vec<Value>, i64), String> {
+fn telegram_poll_once(
+    token: &str,
+    offset: i64,
+    timeout_secs: u32,
+) -> Result<(Vec<Value>, i64), String> {
     let url = telegram_updates_url(token, offset, timeout_secs);
     let v = telegram_post(&url, &json!({}))?;
     if v.get("ok").and_then(|o| o.as_bool()) != Some(true) {
         return Err(format!(
             "telegram getUpdates not ok: {}",
-            v.get("description").and_then(|d| d.as_str()).unwrap_or("(no description)")
+            v.get("description")
+                .and_then(|d| d.as_str())
+                .unwrap_or("(no description)")
         ));
     }
     let mut next = offset;
@@ -295,7 +306,10 @@ fn telegram_poll_once(token: &str, offset: i64, timeout_secs: u32) -> Result<(Ve
 pub fn serve_telegram(agent: Agent, token: String, allowed_users: Vec<i64>) -> Result<(), String> {
     let agent = Mutex::new(agent);
     let mut offset: i64 = 0;
-    eprintln!("telegram long-poll active ({} allowed user(s))", allowed_users.len());
+    eprintln!(
+        "telegram long-poll active ({} allowed user(s))",
+        allowed_users.len()
+    );
     loop {
         let (updates, next) = match telegram_poll_once(&token, offset, 30) {
             Ok(x) => x,
@@ -307,7 +321,9 @@ pub fn serve_telegram(agent: Agent, token: String, allowed_users: Vec<i64>) -> R
         };
         offset = next;
         for u in &updates {
-            let Some(msg) = u.get("message") else { continue };
+            let Some(msg) = u.get("message") else {
+                continue;
+            };
             let Some(text) = msg.get("text").and_then(|t| t.as_str()) else {
                 continue;
             };
@@ -320,7 +336,10 @@ pub fn serve_telegram(agent: Agent, token: String, allowed_users: Vec<i64>) -> R
                 .and_then(|i| i.as_i64())
                 .unwrap_or(0);
             if !allowed_users.is_empty() && user_id != 0 && !allowed_users.contains(&user_id) {
-                eprintln!("telegram: ignoring message from non-allowed user {}", user_id);
+                eprintln!(
+                    "telegram: ignoring message from non-allowed user {}",
+                    user_id
+                );
                 continue;
             }
             let Some(inb) = parse_inbound(&u.to_string().into_bytes()) else {
