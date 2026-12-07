@@ -30,7 +30,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
-use std::io::{self, Write};
+use std::io;
 #[allow(unused_imports)]
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -413,11 +413,9 @@ impl TuiApp {
                     self.scroll = self.scroll.saturating_add(1);
                 }
             },
-            KeyCode::Char(c) => {
-                if !ctrl && !modifiers.contains(KeyModifiers::ALT) {
-                    self.input.insert(self.cursor, c);
-                    self.cursor += 1;
-                }
+            KeyCode::Char(c) if !ctrl && !modifiers.contains(KeyModifiers::ALT) => {
+                self.input.insert(self.cursor, c);
+                self.cursor += 1;
             }
             _ => {}
         }
@@ -867,7 +865,7 @@ fn run_turn_worker(
     tx: Sender<TurnMsg>,
 ) -> Result<String, String> {
     let store = crate::main_support::open_rust_store()?;
-    let mut agent = crate::main_support::agent_for_tui(cfg, store);
+    let agent = crate::main_support::agent_for_tui(cfg, store);
     let tx2 = tx.clone();
     let mut cb = move |t: &str| {
         let _ = tx2.send(TurnMsg::Token(t.to_string()));
