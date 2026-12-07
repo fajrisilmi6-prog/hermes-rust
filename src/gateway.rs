@@ -931,7 +931,7 @@ pub fn serve_whatsapp(
     token: String,
     poll_secs: u64,
 ) -> Result<(), String> {
-    let mut agent = agent;
+    let agent = agent;
     let poll = std::time::Duration::from_secs(poll_secs.max(1));
     eprintln!(
         "whatsapp bridge transport -> {} (poll {}s)",
@@ -975,7 +975,7 @@ pub fn serve_whatsapp(
                         continue;
                     }
                     match whatsapp_post_send(&base, &token, &inb.external_id, &reply) {
-                        Ok(st) if st == 200 => {}
+                        Ok(200) => {}
                         Ok(st) => eprintln!("whatsapp reply HTTP {}", st),
                         Err(e) => eprintln!("whatsapp reply failed: {}", e),
                     }
