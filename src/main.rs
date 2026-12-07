@@ -15,6 +15,19 @@ mod agent_tests;
 mod gateway;
 #[path = "media.rs"]
 mod media;
+pub mod main_support {
+    use crate::{agent_with_skills, rust_store};
+    use crate::agent::{Agent, AgentConfig, Store};
+
+    pub fn open_rust_store() -> Result<Store, String> {
+        rust_store()
+    }
+
+    pub fn agent_for_tui(cfg: AgentConfig, store: Store) -> Agent {
+        agent_with_skills(cfg, store)
+    }
+}
+mod tui;
 #[path = "sessions.rs"]
 mod sessions;
 #[path = "skills.rs"]
@@ -479,6 +492,13 @@ fn main() -> ExitCode {
         Some("whatsapp") => cmd_whatsapp(),
         Some("cron") => cmd_cron(),
         Some("skills") => cmd_skills(&args[1..]),
+        Some("tui") => match crate::tui::run_tui() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("tui: {}", e);
+                ExitCode::from(1)
+            }
+        },
         Some("gateway") => {
             // `gateway [bind]` — default URL from env or 127.0.0.1:8642.
             let bind = args
