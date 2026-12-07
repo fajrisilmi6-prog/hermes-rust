@@ -67,8 +67,7 @@ fn yaml_value(v: &str) -> String {
 /// comments handled. The model name lives under `default:` (the key the
 /// Python CLI writes).
 pub(crate) fn parse_config_yaml(text: &str) -> Option<(String, String, String)> {
-    let (mut base_url, mut api_key, mut model) =
-        (String::new(), String::new(), String::new());
+    let (mut base_url, mut api_key, mut model) = (String::new(), String::new(), String::new());
     let mut in_model = false;
     let mut found = false;
     for raw in text.lines() {

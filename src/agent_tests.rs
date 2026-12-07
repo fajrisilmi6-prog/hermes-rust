@@ -279,8 +279,10 @@ fn config_yaml_quotes_and_missing_block() {
     assert_eq!(m, "my-model");
     assert_eq!(b, "http://h:1/v1");
     assert_eq!(k, "key");
-    assert!(parse_config_yaml("other:
-  default: x\n").is_none());
+    assert!(parse_config_yaml(
+        "other:\n  default: x\n"
+    )
+    .is_none());
 }
 
 #[test]
