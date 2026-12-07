@@ -491,17 +491,22 @@ fn discord_rest(
         .timeout_global(Some(std::time::Duration::from_secs(30)))
         .build()
         .new_agent();
-    let req = match method {
-        "GET" | "POST" => agent.request(method, url),
+    let resp = match method {
+        "GET" => agent
+            .get(url)
+            .header("authorization", format!("Bot {}", token))
+            .header("user-agent", "hermes-rust/0.1.0")
+            .call(),
+        "POST" => {
+            let b = body.ok_or_else(|| "POST without body".to_string())?;
+            agent
+                .post(url)
+                .header("authorization", format!("Bot {}", token))
+                .header("user-agent", "hermes-rust/0.1.0")
+                .header("content-type", "application/json")
+                .send(b.to_string().as_bytes())
+        }
         other => return Err(format!("unsupported method {}", other)),
-    };
-    let req = req.header("authorization", format!("Bot {}", token));
-    let req = req.header("user-agent", "hermes-rust/0.1.0");
-    let resp = match body {
-        Some(b) => req
-            .header("content-type", "application/json")
-            .send(b.to_string().as_bytes()),
-        None => req.call(),
     };
     match resp {
         Ok(r) => {
