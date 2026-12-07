@@ -269,6 +269,25 @@ fn telegram_post(url: &str, body: &Value) -> Result<Value, String> {
         .map_err(|e| format!("telegram bad json: {} ({} bytes)", e, text.len()))
 }
 
+/// POST a Bot API method and return the HTTP status (body discarded).
+/// Used by cron delivery; errors carry no token.
+fn telegram_send_status(token: &str, method: &str, body: &Value) -> Result<u16, String> {
+    let url = format!("https://api.telegram.org/bot{}/{}", token, method);
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .build()
+        .new_agent();
+    let resp = agent
+        .post(&url)
+        .header("content-type", "application/json")
+        .send(body.to_string().as_bytes());
+    match resp {
+        Ok(r) => Ok(r.status().as_u16()),
+        Err(ureq::Error::StatusCode(code)) => Ok(code),
+        Err(e) => Err(format!("telegram send failed: {}", e)),
+    }
+}
+
 /// One getUpdates round: returns (updates, next_offset). Empty result
 /// when Telegram has nothing new yet.
 fn telegram_poll_once(
@@ -1404,11 +1423,14 @@ pub fn cron_deliver(job: &CronJob, text: &str, tokens: &DeliveryTokens) {
     }
     if let Some(chat) = deliver.strip_prefix("telegram:") {
         if tokens.telegram_bot_token.is_empty() {
-            eprintln!("[cron {}] telegram deliver skipped (no token): {}", job.id, text);
+            eprintln!(
+                "[cron {}] telegram deliver skipped (no token): {}",
+                job.id, text
+            );
             return;
         }
         let body = json!({"chat_id": chat, "text": text});
-        match telegram_post(&tokens.telegram_bot_token, "sendMessage", &body) {
+        match telegram_send_status(&tokens.telegram_bot_token, "sendMessage", &body) {
             Ok(st) if st == 200 => {}
             Ok(st) => eprintln!("[cron {}] telegram deliver HTTP {}", job.id, st),
             Err(e) => eprintln!("[cron {}] telegram deliver failed: {}", job.id, e),
