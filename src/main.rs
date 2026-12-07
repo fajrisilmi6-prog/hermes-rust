@@ -15,8 +15,9 @@ mod agent_tests;
 mod gateway;
 #[path = "sessions.rs"]
 mod sessions;
-#[path = "skills.rs"]
+#[path = "media.rs"]
 mod media;
+#[path = "skills.rs"]
 mod skills;
 mod todo;
 mod web;
