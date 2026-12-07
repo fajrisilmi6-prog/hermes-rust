@@ -856,6 +856,9 @@ pub struct Agent {
     pub cfg: AgentConfig,
     pub store: Store,
     /// Skills root (`~/.hermes/skills`); empty = no skills support.
+    /// Kept for introspection; the loader reads the thread-local copy
+    /// set by `with_skills_root`.
+    #[allow(dead_code)]
     pub skills_root: std::path::PathBuf,
     /// Compact index rendered into the system prompt.
     pub skills_index: Vec<crate::skills::SkillInfo>,
