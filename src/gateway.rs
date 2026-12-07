@@ -589,7 +589,10 @@ async fn discord_session(
         ),
     );
     let connector = {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        #[allow(deprecated)]
+        {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        }
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let cfg = rustls::ClientConfig::builder()
