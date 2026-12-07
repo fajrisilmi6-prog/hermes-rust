@@ -10,7 +10,7 @@
 //! The agent alternates user/assistant/tool roles strictly; tool results
 //! are fed back as `role: tool` messages until the model answers plainly.
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -622,6 +622,11 @@ impl Store {
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
+             CREATE TABLE IF NOT EXISTS gateway_sessions (
+                external_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                created_at REAL NOT NULL
+            );
              CREATE TABLE IF NOT EXISTS messages (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 session_id TEXT NOT NULL,
@@ -726,6 +731,32 @@ impl Store {
             out.push(row.map_err(|e| e.to_string())?);
         }
         Ok(out)
+    }
+
+    /// Resolve or create the Rust session mapped to an external
+    /// (platform) conversation id. Stored in `gateway_sessions`.
+    pub fn session_for_external(&self, external_id: &str) -> Result<String, String> {
+        let existing: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT session_id FROM gateway_sessions WHERE external_id = ?1",
+                params![external_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(sid) = existing {
+            return Ok(sid);
+        }
+        let title: String = external_id.chars().take(60).collect();
+        let sid = self.create_session(&format!("gateway: {}", title))?;
+        self.conn
+            .execute(
+                "INSERT INTO gateway_sessions (external_id, session_id, created_at) VALUES (?1, ?2, ?3)",
+                params![external_id, sid, now_secs()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(sid)
     }
 
     pub fn session_count(&self) -> Result<i64, String> {
@@ -850,5 +881,29 @@ impl Agent {
                 self.store.append(&sid, &tmsg)?;
             }
         }
+    }
+
+    /// Gateway entry point: map an external conversation id to a Rust
+    /// session, run one prompt in it, and return the FULL assistant reply
+    /// (streamed tokens are also forwarded to `on_token`).
+    pub fn handle_external(
+        &self,
+        external_id: &str,
+        user_text: &str,
+        on_token: &mut dyn FnMut(&str),
+    ) -> Result<String, String> {
+        let sid = self.store.session_for_external(external_id)?;
+        self.run_prompt(Some(&sid), user_text, on_token)?;
+        let hist = self.store.history(&sid)?;
+        for m in hist.iter().rev() {
+            if m.role == "assistant" {
+                if let Some(c) = &m.content {
+                    if !c.trim().is_empty() {
+                        return Ok(c.clone());
+                    }
+                }
+            }
+        }
+        Ok(String::new())
     }
 }

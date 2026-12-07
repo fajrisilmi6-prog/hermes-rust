@@ -341,3 +341,41 @@ fn dotenv_key_reads_env_file() {
     assert!(dotenv_key(&dir, "MISSING").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gateway_parses_telegram_and_generic_shapes() {
+    use crate::gateway::parse_inbound;
+    // Telegram Bot API update shape.
+    let tg = r#"{"update_id":1,"message":{"message_id":9,"from":{"id":42,"username":"fajri"},"chat":{"id":12345,"type":"private"},"text":"halo dari telegram"}"#;
+    let inb = parse_inbound(tg.as_bytes()).unwrap();
+    assert_eq!(inb.platform, "telegram");
+    assert_eq!(inb.external_id, "12345");
+    assert_eq!(inb.text, "halo dari telegram");
+    assert_eq!(inb.user, "fajri");
+
+    // Generic bridge shape (what local bridges send).
+    let g = r#"{"platform":"discord","external_id":"chan-7","text":"ping","user":"fajri"}"#;
+    let inb = parse_inbound(g.as_bytes()).unwrap();
+    assert_eq!(inb.platform, "discord");
+    assert_eq!(inb.external_id, "chan-7");
+    assert_eq!(inb.text, "ping");
+
+    // Junk and text-less payloads are rejected.
+    assert!(parse_inbound(b"not json").is_none());
+    assert!(parse_inbound(br#"{"message":{"chat":{"id":1}}}"#).is_none());
+}
+
+#[test]
+fn store_maps_external_ids_to_stable_sessions() {
+    let dir = std::env::temp_dir().join(format!("hrust-gwmap-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let store = Store::open(&dir.join("gw.db")).unwrap();
+    let a = store.session_for_external("telegram:12345").unwrap();
+    let a2 = store.session_for_external("telegram:12345").unwrap();
+    assert_eq!(a, a2, "same external id must map to the same session");
+    let b = store.session_for_external("discord:chan-7").unwrap();
+    assert_ne!(a, b, "different platforms/chats must not collide");
+    let count = store.session_count().unwrap();
+    assert_eq!(count, 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}

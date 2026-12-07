@@ -13,6 +13,8 @@ mod agent;
 mod agent_tests;
 #[path = "sessions.rs"]
 mod sessions;
+#[path = "gateway.rs"]
+mod gateway;
 
 use agent::{Agent, AgentConfig, Store};
 use sessions::{session_count, sessions_ls};
@@ -145,6 +147,31 @@ fn cmd_chat(prompt: &str) -> ExitCode {
     }
 }
 
+fn cmd_gateway(bind: &str) -> ExitCode {
+    let cfg = match AgentConfig::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("config: {}", e);
+            return ExitCode::from(2);
+        }
+    };
+    let store = match rust_store() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("store: {}", e);
+            return ExitCode::from(2);
+        }
+    };
+    let agent = Agent::new(cfg, store);
+    match gateway::serve(agent, bind) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("gateway: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
@@ -179,6 +206,15 @@ fn main() -> ExitCode {
                 &prompt
             })
         }
+        Some("gateway") => {
+            // `gateway [bind]` — default URL from env or 127.0.0.1:8642.
+            let bind = args
+                .get(1)
+                .cloned()
+                .or_else(|| std::env::var("HERMES_RUST_GATEWAY_BIND").ok())
+                .unwrap_or_else(|| "127.0.0.1:8642".to_string());
+            cmd_gateway(&bind)
+        }
         Some("--version") | Some("-V") | Some("version") => {
             println!("hermes-rust {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -186,7 +222,7 @@ fn main() -> ExitCode {
         Some(other) => {
             eprintln!("unknown command: {}", other);
             eprintln!(
-                "usage: hermes-rust [doctor|sessions [rust ]ls [N]|sessions rust show <id>|chat <prompt>]"
+                "usage: hermes-rust [doctor|sessions [rust ]ls [N]|sessions rust show <id>|chat <prompt>|gateway [bind]]"
             );
             ExitCode::from(2)
         }
