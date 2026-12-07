@@ -325,6 +325,13 @@ fn tool_schemas() -> Value {
             "parameters": {"type": "object", "properties": {
                 "command": {"type": "string", "description": "Shell command to run"}
             }, "required": ["command"]}
+        }},
+        {"type": "function", "function": {
+            "name": "load_skill",
+            "description": "Load the full instructions of a named skill from the skills index in the system prompt.",
+            "parameters": {"type": "object", "properties": {
+                "name": {"type": "string", "description": "Skill name from the index"}
+            }, "required": ["name"]}
         }}
     ])
 }
@@ -367,8 +374,39 @@ pub fn dispatch_tool(call: &ToolCall) -> String {
                 Err(e) => format!("error running command: {}", e),
             }
         }
+        "load_skill" => match crate::skills::load_skill_body(
+            &crate::agent::skills_root_global(),
+            get("name"),
+        ) {
+            Ok(mut body) => {
+                if body.chars().count() > 12000 {
+                    body = body.chars().take(12000).collect::<String>() + "\n[truncated]";
+                }
+                body
+            }
+            Err(e) => format!("error: {}", e),
+        },
         other => format!("unknown tool: {}", other),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Skills root (process-global, set once by Agent::with_skills_root)
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    static SKILLS_ROOT: std::cell::RefCell<std::path::PathBuf> =
+        const { std::cell::RefCell::new(std::path::PathBuf::new()) };
+}
+
+/// Root used by the free `dispatch_tool` for `load_skill`. Empty when
+/// skills are disabled.
+pub fn skills_root_global() -> std::path::PathBuf {
+    SKILLS_ROOT.with(|r| r.borrow().clone())
+}
+
+fn set_skills_root_global(p: std::path::PathBuf) {
+    SKILLS_ROOT.with(|r| *r.borrow_mut() = p);
 }
 
 // ---------------------------------------------------------------------------
@@ -818,6 +856,10 @@ impl Store {
 pub struct Agent {
     pub cfg: AgentConfig,
     pub store: Store,
+    /// Skills root (`~/.hermes/skills`); empty = no skills support.
+    pub skills_root: std::path::PathBuf,
+    /// Compact index rendered into the system prompt.
+    pub skills_index: Vec<crate::skills::SkillInfo>,
 }
 
 fn now_secs() -> f64 {
@@ -829,7 +871,24 @@ fn now_secs() -> f64 {
 
 impl Agent {
     pub fn new(cfg: AgentConfig, store: Store) -> Agent {
-        Agent { cfg, store }
+        Agent::with_skills_root(cfg, store, String::new())
+    }
+
+    /// Agent with an explicit skills root; an empty root disables skills.
+    pub fn with_skills_root(cfg: AgentConfig, store: Store, skills_root: String) -> Agent {
+        let root = std::path::PathBuf::from(&skills_root);
+        let skills_index = if skills_root.is_empty() {
+            Vec::new()
+        } else {
+            crate::skills::scan_skills(&root)
+        };
+        set_skills_root_global(root.clone());
+        Agent {
+            cfg,
+            store,
+            skills_root: root,
+            skills_index,
+        }
     }
 
     /// Run one user prompt in a session; returns the session id.
@@ -863,9 +922,14 @@ impl Agent {
                 return Err("tool loop exceeded 12 rounds".into());
             }
             let history = self.store.history(&sid)?;
+            let system_prompt = format!(
+                "{}{}",
+                SYSTEM_PROMPT,
+                crate::skills::skills_index_text(&self.skills_index)
+            );
             let mut wire: Vec<Message> = vec![Message {
                 role: "system".into(),
-                content: Some(SYSTEM_PROMPT.to_string()),
+                content: Some(system_prompt),
                 tool_calls: None,
                 tool_call_id: None,
             }];

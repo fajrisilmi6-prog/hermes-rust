@@ -50,6 +50,9 @@ live Python Hermes database during the strangler-port phase.
      intervals and one-shot jobs; script jobs via `sh`, prompt jobs via
      the agent; delivery to `discord:` / `whatsapp:` / `telegram:`
      targets (tokens from env/`.env`), else stderr.
+   - `hermes-rust skills [show <name>]` — list/load skills from
+     `~/.hermes/skills` (frontmatter index; the agent also gets the
+     index in its system prompt and a `load_skill` tool).
 4. Strangler units from the analyze plan (618 Ready candidates) via
    `rust-anything record/diff/gate`, built only in Actions.
 

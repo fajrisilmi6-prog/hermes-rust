@@ -15,6 +15,8 @@ mod agent_tests;
 mod gateway;
 #[path = "sessions.rs"]
 mod sessions;
+#[path = "skills.rs"]
+mod skills;
 
 use agent::{Agent, AgentConfig, Store};
 use sessions::{session_count, sessions_ls};
@@ -62,6 +64,56 @@ fn rust_db_path() -> PathBuf {
 
 fn rust_store() -> Result<Store, String> {
     Store::open(&rust_db_path())
+}
+
+fn skills_root() -> PathBuf {
+    hermes_home().join("skills")
+}
+
+/// Agent with the skills index loaded from `~/.hermes/skills`.
+fn agent_with_skills(cfg: AgentConfig, store: Store) -> Agent {
+    let root = skills_root();
+    Agent::with_skills_root(
+        cfg,
+        store,
+        root.to_string_lossy().into_owned(),
+    )
+}
+
+fn cmd_skills(args: &[String]) -> ExitCode {
+    let root = skills_root();
+    match args.first().map(|s| s.as_str()) {
+        Some("show") => {
+            let name = match args.get(1) {
+                Some(n) => n.clone(),
+                None => {
+                    eprintln!("usage: hermes-rust skills show <name>");
+                    return ExitCode::from(2);
+                }
+            };
+            match skills::load_skill_body(&root, &name) {
+                Ok(body) => {
+                    println!("{}", body);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("skills: {}", e);
+                    ExitCode::from(2)
+                }
+            }
+        }
+        _ => {
+            let idx = skills::scan_skills(&root);
+            if idx.is_empty() {
+                println!("(no skills found under {})", root.display());
+            } else {
+                for sk in &idx {
+                    println!("{} — {}", sk.name, sk.description);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+    }
 }
 
 fn cmd_sessions_ls(limit: usize) -> ExitCode {
@@ -128,7 +180,7 @@ fn cmd_chat(prompt: &str) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let agent = Agent::new(cfg, store);
+    let agent = agent_with_skills(cfg, store);
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
     let mut on_token = |t: &str| {
@@ -187,7 +239,7 @@ fn cmd_telegram() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let agent = Agent::new(cfg, store);
+    let agent = agent_with_skills(cfg, store);
     match gateway::serve_telegram(agent, token, allowed_users) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -251,7 +303,7 @@ fn cmd_cron() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let agent = Agent::new(cfg, store);
+    let agent = agent_with_skills(cfg, store);
     match gateway::serve_cron(agent, jobs_path, tokens, tick_secs) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -310,7 +362,7 @@ fn cmd_whatsapp() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let agent = Agent::new(cfg, store);
+    let agent = agent_with_skills(cfg, store);
     match gateway::serve_whatsapp(agent, base, token, poll_secs) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -349,7 +401,7 @@ fn cmd_discord() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let agent = Agent::new(cfg, store);
+    let agent = agent_with_skills(cfg, store);
     match gateway::serve_discord(agent, token) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -374,7 +426,7 @@ fn cmd_gateway(bind: &str) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let agent = Agent::new(cfg, store);
+    let agent = agent_with_skills(cfg, store);
     match gateway::serve(agent, bind) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -422,6 +474,7 @@ fn main() -> ExitCode {
         Some("discord") => cmd_discord(),
         Some("whatsapp") => cmd_whatsapp(),
         Some("cron") => cmd_cron(),
+        Some("skills") => cmd_skills(&args[1..]),
         Some("gateway") => {
             // `gateway [bind]` — default URL from env or 127.0.0.1:8642.
             let bind = args
@@ -438,7 +491,7 @@ fn main() -> ExitCode {
         Some(other) => {
             eprintln!("unknown command: {}", other);
             eprintln!(
-                "usage: hermes-rust [doctor|sessions [rust ]ls [N]|sessions rust show <id>|chat <prompt>|gateway [bind]|telegram|discord|whatsapp|cron]"
+                "usage: hermes-rust [doctor|sessions [rust ]ls [N]|sessions rust show <id>|chat <prompt>|gateway [bind]|telegram|discord|whatsapp|cron|skills]"
             );
             ExitCode::from(2)
         }

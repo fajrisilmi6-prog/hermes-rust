@@ -595,3 +595,40 @@ fn cron_parse_match_and_rfc3339() {
         0
     ));
 }
+
+#[test]
+fn skills_scan_parse_and_load() {
+    use crate::skills::{load_skill_body, parse_frontmatter, scan_skills, skill_body};
+    let md = "---\nname: demo-skill\ndescription: Use for demo things.\n---\n\n# Demo\n\nBody text.\n";
+    let (name, desc) = parse_frontmatter(md, "fallback");
+    assert_eq!(name, "demo-skill");
+    assert_eq!(desc, "Use for demo things.");
+    assert_eq!(skill_body(md), "# Demo\n\nBody text.");
+
+    // No frontmatter: name falls back to dir name, description empty.
+    let (n2, d2) = parse_frontmatter("# Plain\n", "plain-skill");
+    assert_eq!(n2, "plain-skill");
+    assert_eq!(d2, "");
+
+    // Scan a temp tree: flat + one nested category level.
+    let base = std::path::PathBuf::from(format!(
+        "/tmp/hr-skills-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("demo-skill")).unwrap();
+    std::fs::create_dir_all(base.join("cat").join("nested-skill")).unwrap();
+    std::fs::write(base.join("demo-skill").join("SKILL.md"), md).unwrap();
+    std::fs::write(
+        base.join("cat").join("nested-skill").join("SKILL.md"),
+        "---\nname: nested-skill\ndescription: Nested one.\n---\nNested body.\n",
+    )
+    .unwrap();
+    let idx = scan_skills(&base);
+    assert_eq!(idx.len(), 2);
+    assert_eq!(idx[0].name, "demo-skill");
+    assert_eq!(idx[1].name, "nested-skill");
+    assert_eq!(load_skill_body(&base, "nested-skill").unwrap(), "Nested body.");
+    assert!(load_skill_body(&base, "nope").is_err());
+    let _ = std::fs::remove_dir_all(&base);
+}
