@@ -47,7 +47,8 @@ jobs:
         run: |
           ./target/release/hermes-rust --version
           ./target/release/hermes-rust chat "spike smoke check"
-          HERMES_HOME="$RUNNER_TEMP/hermes-home" ./target/release/hermes-rust doctor; test $? -eq 2
+          HERMES_HOME="$RUNNER_TEMP/hermes-home" ./target/release/hermes-rust doctor || ec=$?
+          test "${ec:-0}" -eq 2
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v4
