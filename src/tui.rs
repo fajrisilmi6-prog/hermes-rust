@@ -347,11 +347,14 @@ impl TuiApp {
                     if self.queued.is_empty() {
                         self.push(LineKind::System, "queue empty");
                     } else {
-                        for (i, q) in self.queued.iter().enumerate() {
-                            self.push(
-                                LineKind::System,
-                                &format!("queued {}. {}", i + 1, preview(q, 80)),
-                            );
+                        let rows: Vec<String> = self
+                            .queued
+                            .iter()
+                            .enumerate()
+                            .map(|(i, q)| format!("queued {}. {}", i + 1, preview(q, 80)))
+                            .collect();
+                        for row in &rows {
+                            self.push(LineKind::System, row);
                         }
                     }
                 } else {
@@ -401,11 +404,16 @@ impl TuiApp {
                 if self.sessions.is_empty() {
                     self.push(LineKind::System, "no sessions yet");
                 } else {
-                    for (i, (id, title)) in self.sessions.iter().enumerate() {
-                        self.push(
-                            LineKind::System,
-                            &format!("{}. {} — {}", i + 1, short_id(id), preview(title, 40)),
-                        );
+                    let rows: Vec<String> = self
+                        .sessions
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (id, title))| {
+                            format!("{}. {} — {}", i + 1, short_id(id), preview(title, 40))
+                        })
+                        .collect();
+                    for row in &rows {
+                        self.push(LineKind::System, row);
                     }
                 }
             }
@@ -1305,6 +1313,7 @@ fn draw_center(frame: &mut Frame, app: &TuiApp, area: Rect) {
     if app.running {
         input_disp.push_str("  ⏳");
     }
+    let mut ilines: Vec<Line> = Vec::new();
     if !app.queued.is_empty() {
         let q: Vec<String> = app
             .queued
@@ -1313,12 +1322,12 @@ fn draw_center(frame: &mut Frame, app: &TuiApp, area: Rect) {
             .take(3)
             .map(|(i, m)| format!("{}. {}", i + 1, preview(m, 50)))
             .collect();
-        lines.push(Line::from(Span::styled(
+        ilines.push(Line::from(Span::styled(
             format!("  queued: {}", q.join(" · ")),
             Style::default().fg(Color::Rgb(250, 204, 21)),
         )));
     }
-    let mut ilines: Vec<Line> = vec![Line::from(vec![
+    ilines.push(Line::from(vec![
         Span::styled(
             "> ",
             Style::default()
@@ -1326,7 +1335,7 @@ fn draw_center(frame: &mut Frame, app: &TuiApp, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(input_disp),
-    ])];
+    ]));
     if app.running {
         ilines.push(Line::from(Span::styled(
             "working… Esc to stop · Ctrl+C quit",
