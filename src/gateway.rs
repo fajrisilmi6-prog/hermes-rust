@@ -555,7 +555,7 @@ fn host_of(url: &str) -> &str {
         .strip_prefix("wss://")
         .or_else(|| url.strip_prefix("ws://"))
         .unwrap_or(url);
-    let end = rest.find(|c| c == '/' || c == '?').unwrap_or(rest.len());
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
     &rest[..end]
 }
 
