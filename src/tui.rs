@@ -25,12 +25,13 @@
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 use std::io::{self, Write};
+#[allow(unused_imports)]
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -112,7 +113,14 @@ impl TuiApp {
     }
 
     pub fn set_agent(&mut self, agent: Agent) {
-        self.skills = agent.skills_index.clone();
+        self.skills = agent
+            .skills_index
+            .iter()
+            .map(|s| crate::skills::SkillInfo {
+                name: s.name.clone(),
+                description: s.description.clone(),
+            })
+            .collect();
         self.agent = Some(agent);
         self.refresh_sessions();
         self.status = "ready".to_string();
@@ -226,7 +234,11 @@ impl TuiApp {
         self.push(LineKind::User, &text);
 
         let cfg = match self.agent.as_ref() {
-            Some(a) => a.cfg.clone(),
+            Some(a) => crate::agent::AgentConfig {
+                base_url: a.cfg.base_url.clone(),
+                api_key: a.cfg.api_key.clone(),
+                model: a.cfg.model.clone(),
+            },
             None => crate::agent::AgentConfig {
                 base_url: String::new(),
                 api_key: String::new(),
@@ -249,11 +261,20 @@ impl TuiApp {
     }
 
     pub fn poll_turn(&mut self) {
-        let Some(rx) = self.turn_rx.as_ref() else {
-            return;
-        };
+        // Drain first (borrow ends), then apply — the receiver is
+        // behind &self while push_agent_delta needs &mut self.
+        let mut pending: Vec<TurnMsg> = Vec::new();
+        if let Some(rx) = self.turn_rx.as_ref() {
+            while let Ok(msg) = rx.try_recv() {
+                let done = !matches!(msg, TurnMsg::Token(_));
+                pending.push(msg);
+                if done {
+                    break;
+                }
+            }
+        }
         let mut got_done: Option<TurnMsg> = None;
-        while let Ok(msg) = rx.try_recv() {
+        for msg in pending {
             match msg {
                 TurnMsg::Token(t) => {
                     self.push_agent_delta(&t);
@@ -470,7 +491,7 @@ fn panel_block(title: &str, focused: bool) -> Block<'static> {
 }
 
 fn draw(frame: &mut Frame, app: &TuiApp) {
-    let size = frame.size();
+    let size = frame.area();
     if size.width < 40 || size.height < 12 {
         let p = Paragraph::new("terminal too small (min 40×12)")
             .style(Style::default().fg(Color::Rgb(248, 113, 113)));
@@ -715,7 +736,7 @@ fn draw_center(frame: &mut Frame, app: &TuiApp, area: Rect) {
     frame.render_widget(block, rows[1]);
     frame.render_widget(Paragraph::new(ilines).wrap(Wrap { trim: false }), inner);
     let cursor_x = inner.x + 2 + (app.cursor as u16).min(inner.width.saturating_sub(3));
-    frame.set_cursor(cursor_x, inner.y);
+    frame.set_cursor_position(ratatui::layout::Position::new(cursor_x, inner.y));
 }
 
 fn draw_right(frame: &mut Frame, app: &TuiApp, area: Rect) {
@@ -890,9 +911,8 @@ pub fn run_tui() -> Result<(), String> {
 
     crossterm::terminal::enable_raw_mode().map_err(|e| format!("raw mode: {}", e))?;
     let mut stdout = io::stdout();
-    let _ = write!(
+    let _ = crossterm::execute!(
         stdout,
-        "{}{}",
         crossterm::cursor::Hide,
         crossterm::terminal::EnterAlternateScreen
     );
@@ -902,9 +922,8 @@ pub fn run_tui() -> Result<(), String> {
     let result = event_loop(&mut terminal, &mut app);
 
     let _ = crossterm::terminal::disable_raw_mode();
-    let _ = write!(
+    let _ = crossterm::execute!(
         terminal.backend_mut(),
-        "{}{}",
         crossterm::terminal::LeaveAlternateScreen,
         crossterm::cursor::Show
     );
