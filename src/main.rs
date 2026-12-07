@@ -165,7 +165,7 @@ fn cmd_telegram() -> ExitCode {
     let allowed_users: Vec<i64> = std::env::var("TELEGRAM_ALLOWED_USERS")
         .or_else(|_| {
             crate::agent::dotenv_key(&hermes_home(), "TELEGRAM_ALLOWED_USERS")
-                .ok_or_else(|| std::env::VarError::NotPresent)
+                .ok_or(std::env::VarError::NotPresent)
         })
         .map(|s| {
             s.split(',')
