@@ -1734,6 +1734,17 @@ mod tests {
     #[test]
     fn queued_while_running() {
         let mut app = app_with_fake_agent();
+        // Needs an agent for the queue branch in submit(); install
+        // a bare one so the busy path is genuinely exercised.
+        let cfg = crate::agent::AgentConfig {
+            base_url: String::from("http://127.0.0.1:1/v1"),
+            api_key: String::new(),
+            model: "TEST".to_string(),
+        };
+        let dir = std::env::temp_dir().join(format!("hr-tui-test-{}", std::process::id()));
+        let store = crate::agent::Store::open(&dir.join("t.db")).unwrap();
+        let agent = crate::agent::Agent::new(cfg, store);
+        app.set_agent(agent);
         app.running = true;
         app.input = "later please".into();
         app.cursor = 12;
