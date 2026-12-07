@@ -11,10 +11,10 @@
 mod agent;
 #[cfg(test)]
 mod agent_tests;
-#[path = "sessions.rs"]
-mod sessions;
 #[path = "gateway.rs"]
 mod gateway;
+#[path = "sessions.rs"]
+mod sessions;
 
 use agent::{Agent, AgentConfig, Store};
 use sessions::{session_count, sessions_ls};

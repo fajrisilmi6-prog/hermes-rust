@@ -643,7 +643,13 @@ impl Store {
 
     pub fn create_session(&self, title: &str) -> Result<String, String> {
         let now = now_secs();
-        let id = format!("rust-{}-{}", now as i64, std::process::id());
+        // Counter keeps ids unique even when several sessions are created
+        // within the same second (e.g. gateway bursts).
+        let n = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0);
+        let id = format!("rust-{}-{}-{}", now as i64, std::process::id(), n);
         self.conn
             .execute(
                 "INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",

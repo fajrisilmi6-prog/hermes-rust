@@ -32,7 +32,29 @@ pub struct Inbound {
 /// (`{"platform": "...", "external_id": "...", "text": "...", "user": "..."}`).
 pub fn parse_inbound(body: &[u8]) -> Option<Inbound> {
     let v: Value = serde_json::from_slice(body).ok()?;
-    // Generic bridge shape first (explicit fields).
+    // Telegram Bot API update shape first (no top-level `text` field).
+    if let Some(msg) = v.get("message") {
+        if let (Some(chat_id), Some(text)) = (
+            msg.get("chat")
+                .and_then(|c| c.get("id"))
+                .and_then(|i| i.as_i64()),
+            msg.get("text").and_then(|t| t.as_str()),
+        ) {
+            return Some(Inbound {
+                platform: "telegram".to_string(),
+                external_id: chat_id.to_string(),
+                text: text.to_string(),
+                user: msg
+                    .get("from")
+                    .and_then(|f| f.get("username"))
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            });
+        }
+    }
+
+    // Generic bridge shape (explicit fields).
     let text = v.get("text").and_then(|t| t.as_str())?;
     if !text.trim().is_empty() {
         let platform = v
@@ -49,7 +71,11 @@ pub fn parse_inbound(body: &[u8]) -> Option<Inbound> {
                 v.get("chat_id")
                     .and_then(|c| c.as_i64())
                     .map(|n| n.to_string())
-                    .or_else(|| v.get("chat_id").and_then(|c| c.as_str()).map(|s| s.to_string()))
+                    .or_else(|| {
+                        v.get("chat_id")
+                            .and_then(|c| c.as_str())
+                            .map(|s| s.to_string())
+                    })
             })?;
         return Some(Inbound {
             platform,
@@ -62,25 +88,7 @@ pub fn parse_inbound(body: &[u8]) -> Option<Inbound> {
                 .to_string(),
         });
     }
-    // Telegram Bot API update shape.
-    let msg = v.get("message")?;
-    let chat_id = msg
-        .get("chat")
-        .and_then(|c| c.get("id"))
-        .and_then(|i| i.as_i64())?;
-    let text = msg.get("text").and_then(|t| t.as_str())?;
-    let user = msg
-        .get("from")
-        .and_then(|f| f.get("username"))
-        .and_then(|u| u.as_str())
-        .unwrap_or("")
-        .to_string();
-    Some(Inbound {
-        platform: "telegram".to_string(),
-        external_id: chat_id.to_string(),
-        text: text.to_string(),
-        user,
-    })
+    None
 }
 
 /// Read one HTTP request (headers + Content-Length body) and return
@@ -174,7 +182,12 @@ fn handle_conn(mut stream: TcpStream, agent: &Mutex<Agent>) {
         return;
     }
     let Some(inb) = parse_inbound(&body) else {
-        respond(&mut stream, 400, "application/json", b"{\"error\":\"unrecognized payload\"}\n");
+        respond(
+            &mut stream,
+            400,
+            "application/json",
+            b"{\"error\":\"unrecognized payload\"}\n",
+        );
         return;
     };
     let external_id = format!("{}:{}", inb.platform, inb.external_id);
