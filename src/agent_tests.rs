@@ -160,12 +160,7 @@ fn fake_upstream_loop() {
                 i,
                 req
             );
-            assert!(
-                req.contains("\"stream\":true"),
-                "req {}: {}",
-                i,
-                req
-            );
+            assert!(req.contains("\"stream\":true"), "req {}: {}", i, req);
             if i == 1 {
                 assert!(
                     req.contains("\"role\":\"tool\""),
