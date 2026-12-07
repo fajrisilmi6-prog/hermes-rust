@@ -745,7 +745,8 @@ fn memory_tool_add_read_replace() {
     ));
     assert!(r4.starts_with("replaced"), "{}", r4);
     let r5 = dispatch_tool(&mk(
-        "{\"action\":\"replace\",\"target\":\"memory\",\"old_text\":\"nope\",\"content\":\"x\"}".into(),
+        "{\"action\":\"replace\",\"target\":\"memory\",\"old_text\":\"nope\",\"content\":\"x\"}"
+            .into(),
     ));
     assert!(r5.starts_with("error:"), "{}", r5);
     std::env::remove_var("HERMES_HOME");

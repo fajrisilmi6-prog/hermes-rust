@@ -522,7 +522,11 @@ pub fn dispatch_tool(call: &ToolCall) -> String {
                     next.push_str(entry);
                     next.push('\n');
                     match std::fs::write(&path, &next) {
-                        Ok(()) => format!("saved {} chars to {}", entry.chars().count(), path.display()),
+                        Ok(()) => format!(
+                            "saved {} chars to {}",
+                            entry.chars().count(),
+                            path.display()
+                        ),
                         Err(e) => format!("error writing memory: {}", e),
                     }
                 }
